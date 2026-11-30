@@ -330,8 +330,8 @@ def main():
         verify_environment()
 
         with backup_lock():
-            verify_crypt_remote()
             backup_file = create_backup()
+            verify_crypt_remote()            
             upload_backup(backup_file)
 
         print("PASS: Local and encrypted offsite backup completed.")

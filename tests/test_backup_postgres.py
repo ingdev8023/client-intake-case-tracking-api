@@ -383,3 +383,57 @@ def test_verify_crypt_remote_rejects_plaintext(monkeypatch):
         RuntimeError, match="Remote is not encrypted"
     ):
         backup.verify_crypt_remote()
+
+
+def test_cloud_configuration_failure_preserves_local_backup(
+    monkeypatch, tmp_path
+):
+    """Cloud configuration failure must not prevent local backup."""
+
+    from contextlib import nullcontext
+
+    calls = []
+    backup_file = tmp_path / "test.dump"
+
+    def fake_create_backup():
+        calls.append("create_backup")
+        backup_file.write_bytes(b"synthetic backup")
+        return backup_file
+
+    def fake_verify_crypt_remote():
+        calls.append("verify_crypt_remote")
+        raise RuntimeError("Invalid cloud configuration")
+
+    def forbidden_upload(*args, **kwargs):
+        pytest.fail("Upload must not run with invalid configuration")
+
+    monkeypatch.setattr(
+        backup, "verify_environment", lambda: None
+    )
+
+    monkeypatch.setattr(
+        backup, "backup_lock", lambda: nullcontext()
+    )
+
+    monkeypatch.setattr(
+        backup, "create_backup", fake_create_backup
+    )
+
+    monkeypatch.setattr(
+        backup, "verify_crypt_remote", fake_verify_crypt_remote
+    )
+
+    monkeypatch.setattr(
+        backup, "upload_backup", forbidden_upload
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        backup.main()
+
+    assert exc.value.code == 1
+    assert backup_file.exists()
+
+    assert calls == [
+        "create_backup",
+        "verify_crypt_remote",
+    ]
