@@ -4,6 +4,7 @@ import os
 import sys
 import time
 import hashlib
+from dataclasses import FrozenInstanceError
 
 import pytest
 
@@ -437,3 +438,52 @@ def test_cloud_configuration_failure_preserves_local_backup(
         "create_backup",
         "verify_crypt_remote",
     ]
+
+def test_get_perf_target_config(tmp_path, monkeypatch):
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+
+    config = backup.get_target_config("perf")
+
+    assert config.database == "client_intake_perf"
+    assert config.role == "client_perf_user"
+    assert config.host == "127.0.0.1"
+    assert config.port == "5432"
+
+    assert config.backup_dir == (
+        tmp_path / "db-recovery-lab" / "m2-08"
+    )
+
+    assert config.authorization_flag == "RUN_PERF_BACKUP"
+
+    assert config.remote == "gdrive_crypt:postgresql/m2-08"
+
+def test_get_app_target_config(tmp_path, monkeypatch):
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+
+    config = backup.get_target_config("app")
+
+    assert config.database == "client_intake_dev"
+    assert config.role == "client_backup_user"
+    assert config.host == "127.0.0.1"
+    assert config.port == "5432"
+
+    assert config.backup_dir == (
+        tmp_path / "db-backups" / "client_intake_dev"
+    )
+
+    assert config.authorization_flag == "RUN_APP_BACKUP"
+    assert config.remote is None
+
+def test_get_target_config_rejects_unknown_database():
+
+    with pytest.raises(ValueError):
+        backup.get_target_config("postgres")
+
+def test_backup_config_is_immutable():
+
+    config = backup.get_target_config("perf")
+
+    with pytest.raises(FrozenInstanceError):
+        config.database = "postgres"

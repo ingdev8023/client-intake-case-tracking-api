@@ -10,12 +10,50 @@ import hashlib
 import tempfile
 from contextlib import contextmanager
 from configparser import ConfigParser, Error as ConfigError
+from dataclasses import dataclass
 
 BACKUP_REMOTE = "gdrive_crypt:postgresql/m2-08"
 EXPECTED_DB = "client_intake_perf"
 EXPECTED_ROLE = "client_perf_user"
 HOST = "127.0.0.1"
 PORT = "5432"
+
+@dataclass(frozen=True)
+class BackupConfig:
+    database: str
+    role: str
+    host: str
+    port: str
+    backup_dir: Path
+    authorization_flag: str
+    remote: str | None
+
+def get_target_config(target: str) -> BackupConfig:
+    """Return the configuration for an approved backup target."""
+    if target == 'app':
+        backup_dir_path = Path.home() / 'db-backups'/ 'client_intake_dev'
+        return BackupConfig(
+            database ='client_intake_dev',
+            role='client_backup_user',
+            host= '127.0.0.1',
+            port= '5432',
+            backup_dir= backup_dir_path,
+            authorization_flag= 'RUN_APP_BACKUP',
+            remote= None,
+        )
+    elif target == 'perf':
+        backup_dir_path = Path.home() / "db-recovery-lab" / "m2-08"
+        return BackupConfig(
+                database ='client_intake_perf',
+                role='client_perf_user',
+                host= '127.0.0.1',
+                port= '5432',
+                backup_dir= backup_dir_path,
+                authorization_flag= 'RUN_PERF_BACKUP',
+                remote= 'gdrive_crypt:postgresql/m2-08',
+                )
+    else:
+        raise ValueError(f'Unsupported backup target: {target!r}')
 
 @contextmanager
 def backup_lock():
