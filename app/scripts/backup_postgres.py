@@ -12,12 +12,6 @@ from contextlib import contextmanager
 from configparser import ConfigParser, Error as ConfigError
 from dataclasses import dataclass
 
-BACKUP_REMOTE = "gdrive_crypt:postgresql/m2-08"
-EXPECTED_DB = "client_intake_perf"
-EXPECTED_ROLE = "client_perf_user"
-HOST = "127.0.0.1"
-PORT = "5432"
-
 @dataclass(frozen=True)
 class BackupConfig:
     database: str
@@ -56,12 +50,12 @@ def get_target_config(target: str) -> BackupConfig:
         raise ValueError(f'Unsupported backup target: {target!r}')
 
 @contextmanager
-def backup_lock():
+def backup_lock(config: BackupConfig):
     if os.name != "posix":
         raise RuntimeError("Backup locking requires Linux/POSIX")
 
     import fcntl
-    lock_dir = Path.home() / "db-recovery-lab" / "m2-08"
+    lock_dir = config.backup_dir
     lock_dir.mkdir(parents=True, exist_ok=True)
     lock_dir.chmod(0o700)
 
@@ -107,13 +101,15 @@ def run_command(command):
     )
 
 
-def verify_environment():
+def verify_environment(config: BackupConfig) -> None:
     """Prevent accidental execution against unintended databases."""
 
-    if os.getenv("RUN_PERF_BACKUP") != "1":
+    if os.getenv(config.authorization_flag) != "1":
         raise RuntimeError(
-            "Backup not authorized. Set RUN_PERF_BACKUP=1."
+            f"Backup not authorized. "
+            f"Set {config.authorization_flag}=1."
         )
+       
 
     for executable in ("psql", "pg_dump","pg_restore"):
         if shutil.which(executable) is None:
@@ -125,10 +121,10 @@ def verify_environment():
         "psql",
         "-X",
         "-w",
-        "-h", HOST,
-        "-p", PORT,
-        "-U", EXPECTED_ROLE,
-        "-d", EXPECTED_DB,
+        "-h", config.host,
+        "-p", config.port,
+        "-U", config.role,
+        "-d", config.database,
         "-At",
         "-F", "|",
         "-c", "SELECT current_database(), current_user",
@@ -136,25 +132,24 @@ def verify_environment():
 
     identity = result.stdout.strip().split("|")
 
-    if identity != [EXPECTED_DB, EXPECTED_ROLE]:
+    if identity != [config.database, config.role]:
         raise RuntimeError(
             "STOP: Unexpected database connection identity"
         )
 
-    print(f"Database verified: {EXPECTED_DB}")
-    print(f"Role verified: {EXPECTED_ROLE}")
+    print(f"Database verified: {config.database}")
+    print(f"Role verified: {config.role}")
 
-def create_backup():
-    """Create and verify a backup of the synthetic performance DB."""
+def create_backup(config: BackupConfig) -> Path:
+    """Create and verify a backup of the selected database."""
 
-    backup_dir = Path.home() / "db-recovery-lab" / "m2-08"
     old_umask = os.umask(0o077)
     partial_file = None
     checksum_partial = None
 
     try:
-        backup_dir.mkdir(parents=True, exist_ok=True)
-        backup_dir.chmod(0o700)
+        config.backup_dir.mkdir(parents=True, exist_ok=True)
+        config.backup_dir.chmod(0o700)
 
         timestamp = datetime.now(timezone.utc).strftime(
             "%Y%m%dT%H%M%SZ"
@@ -162,15 +157,15 @@ def create_backup():
 
         unique_id = uuid4().hex[:12]
 
-        final_file = backup_dir / (
-            f"{EXPECTED_DB}_{timestamp}_{unique_id}.dump"
+        final_file = config.backup_dir / (
+            f"{config.database}_{timestamp}_{unique_id}.dump"
         )
 
         # Create a temporary file in the backup directory.
         fd, temp_name = tempfile.mkstemp(
             prefix="backup_",
             suffix=".partial",
-            dir=backup_dir,
+            dir=config.backup_dir,
         )
 
         os.close(fd)
@@ -181,10 +176,10 @@ def create_backup():
             [
                 "pg_dump",
                 "-w",
-                "-h", HOST,
-                "-p", PORT,
-                "-U", EXPECTED_ROLE,
-                "-d", EXPECTED_DB,
+                "-h", config.host,
+                "-p", config.port,
+                "-U", config.role,
+                "-d", config.database,
                 "--format=custom",
                 "--file", str(partial_file),
             ],
@@ -219,24 +214,24 @@ def create_backup():
         # Publish the verified backup.
         checksum_file = Path(str(final_file) + ".sha256")
 
-        checksum_partial = backup_dir / (
-    f".{final_file.name}.{uuid4().hex}.sha256"
-)
+        checksum_partial = config.backup_dir / (
+        f".{final_file.name}.{uuid4().hex}.sha256"
+        )
 
         checksum_partial.write_text(
         f"{digest}  {final_file.name}\n",
         encoding="utf-8",
         )
 
-# Publish the checksum first.
+        # Publish the checksum first.
         checksum_partial.rename(checksum_file)
 
-# Publish the dump LAST.
-# Its final filename is our completion marker.
+        # Publish the dump LAST.
+        # Its final filename is our completion marker.
         try:
             partial_file.rename(final_file)
         except BaseException:
-    # If the final rename fails, remove the published checksum.
+            # If the final rename fails, remove the published checksum.
             checksum_file.unlink(missing_ok=True)
             raise
 
@@ -255,67 +250,82 @@ def create_backup():
 
         os.umask(old_umask)
 
-def verify_crypt_remote():
+def verify_crypt_remote(config: BackupConfig) -> None:
     """Verify rclone uses the approved encrypted destination."""
+
+    if (
+    config.database != "client_intake_perf"
+    or config.remote != "gdrive_crypt:postgresql/m2-08"
+):
+        raise RuntimeError("Offsite backup is not authorized")
+
+    remote_name = config.remote.split(":", 1)[0]
 
     if shutil.which("rclone") is None:
         raise RuntimeError("rclone is not installed")
 
     result = subprocess.run(
-        ["rclone", "config", "show", "gdrive_crypt"],
+        ["rclone", "config", "show", remote_name],
         capture_output=True,
         text=True,
         check=True,
         timeout=15,
     )
 
-    config = ConfigParser(interpolation=None)
+    parser = ConfigParser(interpolation=None)
 
     try:
-        config.read_string(result.stdout)
+        parser.read_string(result.stdout)
+
     except ConfigError as exc:
         raise RuntimeError(
             "Unable to parse rclone configuration"
         ) from exc
 
-    if not config.has_section("gdrive_crypt"):
+    if not parser.has_section(remote_name):
         raise RuntimeError("Encrypted remote is missing")
 
-    remote = config["gdrive_crypt"]
+    remote_section = parser[remote_name]
 
-    if remote.get("type") != "crypt":
+    if remote_section.get("type") != "crypt":
         raise RuntimeError("Remote is not encrypted")
 
-    if remote.get("remote") != (
+    if remote_section.get("remote") != (
         "gdrive_backup:encrypted-postgres-backups"
     ):
         raise RuntimeError("Unexpected backup destination")
 
-    if remote.get("filename_encryption", "standard") != "standard":
+    if remote_section.get(
+        "filename_encryption", "standard"
+    ) != "standard":
         raise RuntimeError("Filename encryption is disabled")
 
-    if remote.get("directory_name_encryption", "true").lower() != "true":
+    if remote_section.get(
+        "directory_name_encryption", "true"
+    ).lower() != "true":
         raise RuntimeError("Directory encryption is disabled")
 
     print("PASS: Encrypted rclone configuration verified.")
 
 
-def upload_backup(backup_file):
-    """Upload a verified synthetic backup using encrypted rclone."""
+def upload_backup(config: BackupConfig,backup_file: Path) -> None:
 
-    if os.getenv("RUN_PERF_BACKUP") != "1":
+    if os.getenv(config.authorization_flag) != "1":
         raise RuntimeError("Offsite backup not authorized")
+    
+    if config.remote is None:
+        raise RuntimeError(
+        "Offsite backup is not authorized for this target"
+        )
 
     backup_file = Path(backup_file).resolve()
 
-    expected_dir = (
-        Path.home() / "db-recovery-lab" / "m2-08"
-    ).resolve()
+    expected_dir = config.backup_dir.resolve()
 
     if (
         backup_file.parent != expected_dir
         or not backup_file.name.startswith(
-            f"{EXPECTED_DB}_"
+            f"{config.database}_"
         )
         or backup_file.suffix != ".dump"
     ):
@@ -345,12 +355,11 @@ def upload_backup(backup_file):
     if actual_hash != manifest[0]:
         raise RuntimeError("Backup checksum mismatch")
 
-    if shutil.which("rclone") is None:
-        raise RuntimeError("rclone is not installed")
+    verify_crypt_remote(config)
 
     # Upload the archive and manifest through the crypt remote.
     for file_path in (backup_file, checksum_file):
-        destination = f"{BACKUP_REMOTE}/{file_path.name}"
+        destination = f"{config.remote}/{file_path.name}"
 
         subprocess.run(
             ["rclone", "copyto", str(file_path), destination],
@@ -365,12 +374,14 @@ def upload_backup(backup_file):
 
 def main():
     try:
-        verify_environment()
+        config = get_target_config("perf")
 
-        with backup_lock():
-            backup_file = create_backup()
-            verify_crypt_remote()            
-            upload_backup(backup_file)
+        verify_environment(config)
+
+
+        with backup_lock(config):
+            backup_file = create_backup(config)
+            upload_backup(config, backup_file)
 
         print("PASS: Local and encrypted offsite backup completed.")
 

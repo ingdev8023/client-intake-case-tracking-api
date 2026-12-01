@@ -5,6 +5,7 @@ import sys
 import time
 import hashlib
 from dataclasses import FrozenInstanceError
+from types import SimpleNamespace
 
 import pytest
 
@@ -27,7 +28,8 @@ def test_failed_pg_dump_does_not_publish_backup(monkeypatch, tmp_path):
     monkeypatch.setattr(backup.subprocess, "run", fake_run)
 
     with pytest.raises(subprocess.CalledProcessError):
-        backup.create_backup()
+        config = backup.get_target_config("perf")
+        backup.create_backup(config)
 
     backup_dir = tmp_path / "db-recovery-lab" / "m2-08"
 
@@ -47,7 +49,8 @@ def test_empty_backup_is_rejected(monkeypatch, tmp_path):
     monkeypatch.setattr(backup.subprocess, "run", fake_run)
 
     with pytest.raises(RuntimeError, match="Backup file is empty"):
-        backup.create_backup()
+        config = backup.get_target_config("perf")
+        backup.create_backup(config)
 
     backup_dir = tmp_path / "db-recovery-lab" / "m2-08"
 
@@ -92,7 +95,8 @@ def test_checksum_failure_does_not_publish_backup(
         OSError,
         match="Simulated checksum write failure",
     ):
-        backup.create_backup()
+        config = backup.get_target_config("perf")
+        backup.create_backup(config)
 
     backup_dir = tmp_path / "db-recovery-lab" / "m2-08"
 
@@ -119,18 +123,28 @@ def test_backup_lock_prevents_overlapping_processes(tmp_path):
     holder_code = """
 import sys
 from pathlib import Path
-from app.scripts.backup_postgres import backup_lock
+from app.scripts.backup_postgres import (
+    backup_lock,
+    get_target_config,
+)
 
-with backup_lock():
+config = get_target_config("perf")
+
+with backup_lock(config):
     Path(sys.argv[1]).write_text("ready")
     sys.stdin.read(1)
 """
 
     contender_code = """
-from app.scripts.backup_postgres import backup_lock
+from app.scripts.backup_postgres import (
+    backup_lock,
+    get_target_config,
+)
+
+config = get_target_config("perf")
 
 try:
-    with backup_lock():
+    with backup_lock(config):
         print("ACQUIRED")
 except RuntimeError as exc:
     if "already running" in str(exc):
@@ -201,19 +215,25 @@ except RuntimeError as exc:
     assert after_release.returncode == 0, after_release.stderr
     assert after_release.stdout.strip() == "ACQUIRED"
 
+@pytest.mark.parametrize("target", ["perf", "app"])
 def test_successful_backup_returns_verified_file(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, target
 ):
-    import hashlib
-
     monkeypatch.setattr(backup.Path, "home", lambda: tmp_path)
-
+    
     data = b"synthetic PostgreSQL backup test data"
 
     def fake_run(command, **kwargs):
         if command[0] == "pg_dump":
             output = Path(command[command.index("--file") + 1])
             output.write_bytes(data)
+            assert command[command.index("-d") + 1] == config.database
+
+            assert command[command.index("-U") + 1] == config.role
+
+            assert command[command.index("-h") + 1] == config.host
+
+            assert command[command.index("-p") + 1] == config.port
 
         elif command[0] == "pg_restore":
             return subprocess.CompletedProcess(
@@ -226,9 +246,13 @@ def test_successful_backup_returns_verified_file(
         return subprocess.CompletedProcess(command, 0)
 
     monkeypatch.setattr(backup.subprocess, "run", fake_run)
+    config = backup.get_target_config("perf")
+    result = backup.create_backup(config)
+    assert result.parent == config.backup_dir
 
-    result = backup.create_backup()
-
+    assert result.name.startswith(
+    f"{config.database}_"
+    )
     assert result is not None
     assert result.exists()
     assert result.suffix == ".dump"
@@ -240,9 +264,6 @@ def test_successful_backup_returns_verified_file(
     assert checksum.read_text().split()[0] == (
         hashlib.sha256(data).hexdigest()
     )
-
-
-
 
 def test_upload_rejects_corrupted_backup(monkeypatch, tmp_path):
     monkeypatch.setenv("RUN_PERF_BACKUP", "1")
@@ -276,13 +297,19 @@ def test_upload_rejects_corrupted_backup(monkeypatch, tmp_path):
     with pytest.raises(
         RuntimeError, match="Backup checksum mismatch"
     ):
-        backup.upload_backup(backup_file)
+        config = backup.get_target_config("perf")
+        backup.upload_backup(config, backup_file)
 
 def test_upload_failure_is_reported(
     monkeypatch, tmp_path, capsys
-):
+    ):
     monkeypatch.setenv("RUN_PERF_BACKUP", "1")
     monkeypatch.setattr(backup.Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(
+    backup,
+    "verify_crypt_remote",
+    lambda config: None,
+    )
 
     backup_dir = tmp_path / "db-recovery-lab" / "m2-08"
     backup_dir.mkdir(parents=True)
@@ -323,7 +350,8 @@ def test_upload_failure_is_reported(
     monkeypatch.setattr(backup.subprocess, "run", fake_run)
 
     with pytest.raises(subprocess.CalledProcessError):
-        backup.upload_backup(backup_file)
+        config = backup.get_target_config("perf")
+        backup.upload_backup(config, backup_file)
 
     assert len(calls) == 2
 
@@ -339,7 +367,7 @@ def test_verify_crypt_remote_accepts_valid_config(monkeypatch):
         "which",
         lambda executable: "/usr/bin/rclone",
     )
-
+    config = backup.get_target_config("perf")
     def fake_run(command, **kwargs):
         assert command == [
             "rclone", "config", "show", "gdrive_crypt"
@@ -358,8 +386,8 @@ def test_verify_crypt_remote_accepts_valid_config(monkeypatch):
         )
 
     monkeypatch.setattr(backup.subprocess, "run", fake_run)
-
-    backup.verify_crypt_remote()
+    
+    backup.verify_crypt_remote(config)
 
 def test_verify_crypt_remote_rejects_plaintext(monkeypatch):
     monkeypatch.setattr(
@@ -367,7 +395,7 @@ def test_verify_crypt_remote_rejects_plaintext(monkeypatch):
         "which",
         lambda executable: "/usr/bin/rclone",
     )
-
+    config = backup.get_target_config("perf")
     def fake_run(command, **kwargs):
         return subprocess.CompletedProcess(
             command,
@@ -382,8 +410,10 @@ def test_verify_crypt_remote_rejects_plaintext(monkeypatch):
 
     with pytest.raises(
         RuntimeError, match="Remote is not encrypted"
-    ):
-        backup.verify_crypt_remote()
+    ):  
+        
+        backup.verify_crypt_remote(config)
+
 
 
 def test_cloud_configuration_failure_preserves_local_backup(
@@ -393,27 +423,54 @@ def test_cloud_configuration_failure_preserves_local_backup(
 
     from contextlib import nullcontext
 
-    calls = []
-    backup_file = tmp_path / "test.dump"
+    # Isolate the filesystem.
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
 
-    def fake_create_backup():
+    config = backup.get_target_config("perf")
+
+    # Authorize the performance backup.
+    monkeypatch.setenv(config.authorization_flag, "1")
+
+    calls = []
+
+    backup_file = (
+        config.backup_dir / "client_intake_perf_test.dump"
+    )
+
+    checksum_file = Path(str(backup_file) + ".sha256")
+
+    def fake_create_backup(config):
         calls.append("create_backup")
-        backup_file.write_bytes(b"synthetic backup")
+
+        config.backup_dir.mkdir(parents=True, exist_ok=True)
+
+        data = b"synthetic backup"
+        backup_file.write_bytes(data)
+
+        digest = hashlib.sha256(data).hexdigest()
+
+        checksum_file.write_text(
+            f"{digest}  {backup_file.name}\n",
+            encoding="utf-8",
+        )
+
         return backup_file
 
-    def fake_verify_crypt_remote():
+    def fake_verify_crypt_remote(config):
         calls.append("verify_crypt_remote")
         raise RuntimeError("Invalid cloud configuration")
 
-    def forbidden_upload(*args, **kwargs):
-        pytest.fail("Upload must not run with invalid configuration")
+    def forbidden_command(*args, **kwargs):
+        pytest.fail(
+            "External commands must not execute in this test"
+        )
 
     monkeypatch.setattr(
-        backup, "verify_environment", lambda: None
+        backup, "verify_environment", lambda config: None
     )
 
     monkeypatch.setattr(
-        backup, "backup_lock", lambda: nullcontext()
+        backup, "backup_lock", lambda config: nullcontext()
     )
 
     monkeypatch.setattr(
@@ -425,19 +482,28 @@ def test_cloud_configuration_failure_preserves_local_backup(
     )
 
     monkeypatch.setattr(
-        backup, "upload_backup", forbidden_upload
+        backup.subprocess, "run", forbidden_command
     )
 
+    # Execute the real orchestration.
     with pytest.raises(SystemExit) as exc:
         backup.main()
 
+    # Verify failure reporting.
     assert exc.value.code == 1
-    assert backup_file.exists()
 
+    # Verify local backup preservation.
+    assert backup_file.exists()
+    assert checksum_file.exists()
+
+    assert backup_file.read_bytes() == b"synthetic backup"
+
+    # Verify execution order.
     assert calls == [
         "create_backup",
         "verify_crypt_remote",
     ]
+
 
 def test_get_perf_target_config(tmp_path, monkeypatch):
 
@@ -487,3 +553,237 @@ def test_backup_config_is_immutable():
 
     with pytest.raises(FrozenInstanceError):
         config.database = "postgres"
+
+@pytest.mark.parametrize("target", ["perf", "app"])
+def test_verify_environment_accepts_approved_identity(
+    monkeypatch, target
+):
+    config = backup.get_target_config(target)
+
+    monkeypatch.setenv(
+        config.authorization_flag, "1"
+    )
+
+    monkeypatch.setattr(
+        backup.shutil,
+        "which",
+        lambda executable: executable
+    )
+
+    def fake_run_command(command):
+        assert command == [
+            "psql",
+            "-X",
+            "-w",
+            "-h", config.host,
+            "-p", config.port,
+            "-U", config.role,
+            "-d", config.database,
+            "-At",
+            "-F", "|",
+            "-c", "SELECT current_database(), current_user",
+        ]
+
+        return SimpleNamespace(
+            stdout=f"{config.database}|{config.role}\n"
+        )
+
+    monkeypatch.setattr(
+        backup, "run_command", fake_run_command
+    )
+
+    backup.verify_environment(config)
+
+
+def test_app_backup_requires_its_own_authorization(
+    monkeypatch
+):
+    config = backup.get_target_config("app")
+
+    monkeypatch.delenv("RUN_APP_BACKUP", raising=False)
+    monkeypatch.setenv("RUN_PERF_BACKUP", "1")
+
+    def forbidden_command(*args, **kwargs):
+        pytest.fail(
+            "Database command must not execute "
+            "without authorization"
+        )
+
+    monkeypatch.setattr(
+        backup, "run_command", forbidden_command
+    )
+
+    with pytest.raises(RuntimeError, match="not authorized"):
+        backup.verify_environment(config)
+
+@pytest.mark.parametrize(
+    "identity",
+    [
+        "postgres|client_backup_user",
+        "client_intake_dev|postgres",
+    ],
+)
+def test_verify_environment_rejects_wrong_identity(
+    monkeypatch, identity
+):
+    config = backup.get_target_config("app")
+
+    monkeypatch.setenv(
+        config.authorization_flag, "1"
+    )
+
+    monkeypatch.setattr(
+        backup.shutil,
+        "which",
+        lambda executable: executable
+    )
+
+    monkeypatch.setattr(
+        backup,
+        "run_command",
+        lambda command: SimpleNamespace(
+            stdout=identity + "\n"
+        )
+    )
+
+    with pytest.raises(
+        RuntimeError, match="Unexpected database"
+    ):
+        backup.verify_environment(config)
+
+def test_app_target_rejects_offsite_validation(monkeypatch):
+
+    config = backup.get_target_config("app")
+
+    def forbidden_command(*args, **kwargs):
+        pytest.fail("Application offsite operations are forbidden")
+
+    monkeypatch.setattr(
+        backup.subprocess,
+        "run",
+        forbidden_command,
+    )
+
+    with pytest.raises(
+        RuntimeError,
+        match="Offsite backup is not authorized"
+    ):
+        backup.verify_crypt_remote(config)
+
+def test_app_target_rejects_offsite_upload(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+
+    config = backup.get_target_config("app")
+
+    monkeypatch.setenv(
+        config.authorization_flag, "1"
+    )
+
+    backup_file = (
+        config.backup_dir / "client_intake_dev_test.dump"
+    )
+
+    def forbidden_command(*args, **kwargs):
+        pytest.fail(
+            "Application offsite operations are forbidden"
+        )
+
+    monkeypatch.setattr(
+        backup.subprocess,
+        "run",
+        forbidden_command,
+    )
+
+    with pytest.raises(
+        RuntimeError,
+        match="Offsite backup is not authorized"
+    ):
+        backup.upload_backup(config, backup_file)
+
+def test_upload_requires_authorization(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+
+    config = backup.get_target_config("perf")
+
+    monkeypatch.delenv(
+        config.authorization_flag,
+        raising=False,
+    )
+
+    def forbidden_command(*args, **kwargs):
+        pytest.fail("Unauthorized external command")
+
+    monkeypatch.setattr(
+        backup.subprocess,
+        "run",
+        forbidden_command,
+    )
+
+    with pytest.raises(
+        RuntimeError,
+        match="Offsite backup not authorized",
+    ):
+        backup.upload_backup(
+            config,
+            config.backup_dir / "test.dump",
+        )
+
+def test_upload_rejects_unencrypted_remote(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+
+    config = backup.get_target_config("perf")
+
+    monkeypatch.setenv(config.authorization_flag, "1")
+
+    config.backup_dir.mkdir(parents=True)
+
+    backup_file = (
+        config.backup_dir / "client_intake_perf_test.dump"
+    )
+
+    data = b"synthetic backup"
+    backup_file.write_bytes(data)
+
+    digest = hashlib.sha256(data).hexdigest()
+
+    checksum_file = Path(str(backup_file) + ".sha256")
+
+    checksum_file.write_text(
+        f"{digest}  {backup_file.name}\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(
+        backup.shutil,
+        "which",
+        lambda executable: "/usr/bin/rclone",
+    )
+
+    def fake_run(command, **kwargs):
+
+        if command == [
+            "rclone", "config", "show", "gdrive_crypt"
+        ]:
+            return subprocess.CompletedProcess(
+                command,
+                0,
+                stdout="[gdrive_crypt]\ntype = drive\n",
+            )
+
+        pytest.fail("Unencrypted upload must not execute")
+
+    monkeypatch.setattr(
+        backup.subprocess, "run", fake_run
+    )
+
+    with pytest.raises(
+        RuntimeError,
+        match="Remote is not encrypted",
+    ):
+        backup.upload_backup(config, backup_file)
