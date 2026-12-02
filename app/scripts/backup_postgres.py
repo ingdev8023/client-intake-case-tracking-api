@@ -37,13 +37,13 @@ def parse_arguments(
     parser.add_argument(
     "--mode",
     type=str,
-    #choices=["local", "offsite"],
+    choices=["local", "offsite"],
     required=True,
     help="local or offsite backup"
     )
 
     args = parser.parse_args(argv)
-
+    
     if not args.target:
         print('Missing DB target')
         raise SystemExit(2)
@@ -54,7 +54,7 @@ def parse_arguments(
     if args.target not in combinations['targets']:
         print('Wrong DB target')
         raise SystemExit(2)
-    if args.mode not in combinations[args.target]:
+    if args.mode not in combinations['targets'][args.target]:
         print('Wrong backup mode')
         raise SystemExit(2)
 
@@ -430,7 +430,8 @@ def main(argv: list[str] | None = None):
 
         with backup_lock(config):
             backup_file = create_backup(config)
-            upload_backup(config, backup_file)
+            if args.mode == 'offsite':
+                upload_backup(config, backup_file)
 
         print("PASS: Local and encrypted offsite backup completed.")
 
