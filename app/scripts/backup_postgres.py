@@ -17,46 +17,38 @@ def parse_arguments(
     argv: list[str] | None = None,
 ) -> argparse.Namespace:
     """Parse and validate backup command-line arguments."""
-    parser = argparse.ArgumentParser(
-        description="PostgreSQL backup automation"
-    )
+
     combinations = {
-        "targets": {
-            "perf":["local", "offsite"],
-            "app": ["local"]    
-            },
-        }
+        "perf": ["local", "offsite"],
+        "app": ["local"],
+    }
+
+    parser = argparse.ArgumentParser(
+        description="PostgreSQL backup automation",
+        allow_abbrev=False,
+    )
 
     parser.add_argument(
-    "--target",
-    type=str,
-    choices=["perf", "app"],
-    required=True,
-    help="Target DB"
+        "--target",
+        choices=list(combinations),
+        required=True,
+        help="Approved database target",
     )
+
     parser.add_argument(
-    "--mode",
-    type=str,
-    choices=["local", "offsite"],
-    required=True,
-    help="local or offsite backup"
+        "--mode",
+        choices=["local", "offsite"],
+        required=True,
+        help="Backup execution mode",
     )
 
     args = parser.parse_args(argv)
-    
-    if not args.target:
-        print('Missing DB target')
-        raise SystemExit(2)
-    if not args.mode:
-        print('Missing backup mode')
-        raise SystemExit(2)
 
-    if args.target not in combinations['targets']:
-        print('Wrong DB target')
-        raise SystemExit(2)
-    if args.mode not in combinations['targets'][args.target]:
-        print('Wrong backup mode')
-        raise SystemExit(2)
+    if args.mode not in combinations[args.target]:
+        parser.error(
+            f"Mode {args.mode!r} is not allowed "
+            f"for target {args.target!r}"
+        )
 
     return args
 
@@ -421,19 +413,26 @@ def upload_backup(config: BackupConfig,backup_file: Path) -> None:
 
 
 def main(argv: list[str] | None = None):
+    stage = "preflight"
+
     try:
         args = parse_arguments(argv)
         config = get_target_config(args.target)
 
         verify_environment(config)
 
+        stage = "lock acquisition"
 
         with backup_lock(config):
+            stage = "local backup"
             backup_file = create_backup(config)
+            print("PASS: Local backup completed.")
+
             if args.mode == 'offsite':
+                stage = "offsite upload"
                 upload_backup(config, backup_file)
 
-        print("PASS: Local and encrypted offsite backup completed.")
+        print(f"PASS: Requested backup mode completed: {args.mode}")
 
     except (
         RuntimeError,
@@ -441,7 +440,10 @@ def main(argv: list[str] | None = None):
         subprocess.TimeoutExpired,
         OSError,
     ) as exc:
-        print(f"Backup workflow failed: {type(exc).__name__}")
+        print(
+            f"Backup workflow failed during {stage}: "
+            f"{type(exc).__name__}"
+        )
         raise SystemExit(1) from None
 
 

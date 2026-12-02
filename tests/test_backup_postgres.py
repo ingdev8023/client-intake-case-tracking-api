@@ -246,7 +246,7 @@ def test_successful_backup_returns_verified_file(
         return subprocess.CompletedProcess(command, 0)
 
     monkeypatch.setattr(backup.subprocess, "run", fake_run)
-    config = backup.get_target_config("perf")
+    config = backup.get_target_config(target)
     result = backup.create_backup(config)
     assert result.parent == config.backup_dir
 
@@ -417,7 +417,7 @@ def test_verify_crypt_remote_rejects_plaintext(monkeypatch):
 
 
 def test_cloud_configuration_failure_preserves_local_backup(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, capsys
 ):
     """Cloud configuration failure must not prevent local backup."""
 
@@ -506,6 +506,14 @@ def test_cloud_configuration_failure_preserves_local_backup(
         "create_backup",
         "verify_crypt_remote",
     ]
+
+    captured = capsys.readouterr()
+
+    assert "PASS: Local backup completed." in captured.out
+
+    assert "Backup workflow failed during offsite upload" in captured.out
+
+    assert "PASS: Requested backup mode completed" not in captured.out
 
 
 def test_get_perf_target_config(tmp_path, monkeypatch):
@@ -826,11 +834,11 @@ def test_parse_arguments_rejects_invalid_commands(argv):
     with pytest.raises(SystemExit) as exc:
         backup.parse_arguments(argv)
 
-    #assert exc.value.code == 2
+    assert exc.value.code == 2
 
 @pytest.mark.parametrize("target", ["perf", "app"])
 def test_local_mode_never_attempts_cloud_upload(
-    monkeypatch, tmp_path, target
+    monkeypatch, tmp_path, target, capsys
 ):
     from contextlib import nullcontext
 
@@ -898,3 +906,41 @@ def test_local_mode_never_attempts_cloud_upload(
         "verify_environment",
         "create_backup",
     ]
+
+    captured = capsys.readouterr()
+
+    assert "PASS: Local backup completed." in captured.out
+
+    assert "PASS: Requested backup mode completed: local" in captured.out
+
+    assert "encrypted offsite backup completed" not in captured.out.lower()
+
+def test_main_rejects_app_offsite_before_execution(
+    monkeypatch
+):
+    def forbidden_operation(*args, **kwargs):
+        pytest.fail("Invalid command must not execute")
+
+    for name in (
+        "verify_environment",
+        "backup_lock",
+        "create_backup",
+        "upload_backup",
+    ):
+        monkeypatch.setattr(
+            backup, name, forbidden_operation
+        )
+
+    monkeypatch.setattr(
+        backup.subprocess,
+        "run",
+        forbidden_operation,
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        backup.main([
+            "--target", "app",
+            "--mode", "offsite",
+        ])
+
+    assert exc.value.code == 2
