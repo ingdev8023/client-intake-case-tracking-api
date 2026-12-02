@@ -1,4 +1,4 @@
-"""M2-08: PostgreSQL backup automation — safety preflight."""
+#!/usr/bin/env python3
 
 import os
 import shutil
@@ -11,6 +11,54 @@ import tempfile
 from contextlib import contextmanager
 from configparser import ConfigParser, Error as ConfigError
 from dataclasses import dataclass
+import argparse
+
+def parse_arguments(
+    argv: list[str] | None = None,
+) -> argparse.Namespace:
+    """Parse and validate backup command-line arguments."""
+    parser = argparse.ArgumentParser(
+        description="PostgreSQL backup automation"
+    )
+    combinations = {
+        "targets": {
+            "perf":["local", "offsite"],
+            "app": ["local"]    
+            },
+        }
+
+    parser.add_argument(
+    "--target",
+    type=str,
+    choices=["perf", "app"],
+    required=True,
+    help="Target DB"
+    )
+    parser.add_argument(
+    "--mode",
+    type=str,
+    #choices=["local", "offsite"],
+    required=True,
+    help="local or offsite backup"
+    )
+
+    args = parser.parse_args(argv)
+
+    if not args.target:
+        print('Missing DB target')
+        raise SystemExit(2)
+    if not args.mode:
+        print('Missing backup mode')
+        raise SystemExit(2)
+
+    if args.target not in combinations['targets']:
+        print('Wrong DB target')
+        raise SystemExit(2)
+    if args.mode not in combinations[args.target]:
+        print('Wrong backup mode')
+        raise SystemExit(2)
+
+    return args
 
 @dataclass(frozen=True)
 class BackupConfig:
@@ -372,9 +420,10 @@ def upload_backup(config: BackupConfig,backup_file: Path) -> None:
     print("PASS: Encrypted offsite upload completed.")
 
 
-def main():
+def main(argv: list[str] | None = None):
     try:
-        config = get_target_config("perf")
+        args = parse_arguments(argv)
+        config = get_target_config(args.target)
 
         verify_environment(config)
 

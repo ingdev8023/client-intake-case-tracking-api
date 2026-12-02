@@ -487,7 +487,10 @@ def test_cloud_configuration_failure_preserves_local_backup(
 
     # Execute the real orchestration.
     with pytest.raises(SystemExit) as exc:
-        backup.main()
+        backup.main([
+    "--target", "perf",
+    "--mode", "offsite",
+])
 
     # Verify failure reporting.
     assert exc.value.code == 1
@@ -787,3 +790,111 @@ def test_upload_rejects_unencrypted_remote(
         match="Remote is not encrypted",
     ):
         backup.upload_backup(config, backup_file)
+
+@pytest.mark.parametrize(
+    "target, mode",
+    [
+        ("perf", "local"),
+        ("perf", "offsite"),
+        ("app", "local"),
+    ],
+)
+def test_parse_arguments_accepts_valid_combinations(
+    target, mode
+):
+    args = backup.parse_arguments([
+        "--target", target,
+        "--mode", mode,
+    ])
+    print(args.target)
+    assert args.target == target
+    assert args.mode == mode
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        [],
+        ["--target", "app"],
+        ["--mode", "local"],
+        ["--target", "postgres", "--mode", "local"],
+        ["--target", "perf", "--mode", "invalid"],
+        ["--target", "app", "--mode", "offsite"],
+    ],
+)
+def test_parse_arguments_rejects_invalid_commands(argv):
+
+    with pytest.raises(SystemExit) as exc:
+        backup.parse_arguments(argv)
+
+    assert exc.value.code == 2
+
+@pytest.mark.parametrize("target", ["perf", "app"])
+def test_local_mode_never_attempts_cloud_upload(
+    monkeypatch, tmp_path, target
+):
+    from contextlib import nullcontext
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+
+    expected_config = backup.get_target_config(target)
+
+    calls = []
+
+    def fake_verify_environment(config):
+        assert config == expected_config
+        calls.append("verify_environment")
+
+    def fake_create_backup(config):
+        assert config == expected_config
+        calls.append("create_backup")
+
+        return config.backup_dir / "test.dump"
+
+    def forbidden_cloud_operation(*args, **kwargs):
+        pytest.fail("Local mode must not use cloud services")
+
+    monkeypatch.setattr(
+        backup,
+        "verify_environment",
+        fake_verify_environment,
+    )
+
+    monkeypatch.setattr(
+        backup,
+        "backup_lock",
+        lambda config: nullcontext(),
+    )
+
+    monkeypatch.setattr(
+        backup,
+        "create_backup",
+        fake_create_backup,
+    )
+
+    monkeypatch.setattr(
+        backup,
+        "upload_backup",
+        forbidden_cloud_operation,
+    )
+
+    monkeypatch.setattr(
+        backup,
+        "verify_crypt_remote",
+        forbidden_cloud_operation,
+    )
+
+    monkeypatch.setattr(
+        backup.subprocess,
+        "run",
+        forbidden_cloud_operation,
+    )
+
+    backup.main([
+        "--target", target,
+        "--mode", "local",
+    ])
+
+    assert calls == [
+        "verify_environment",
+        "create_backup",
+    ]
