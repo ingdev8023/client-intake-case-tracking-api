@@ -13,10 +13,15 @@ from configparser import ConfigParser, Error as ConfigError
 from dataclasses import dataclass
 import argparse
 import re
+import stat
 from datetime import datetime, timedelta, timezone
 
 #global
 BACKUP_INTERVAL = timedelta(days=30)
+
+class BackupIntegrityError(RuntimeError):
+    """A backup artifact failed integrity validation."""
+
 
 def parse_arguments(
     argv: list[str] | None = None,
@@ -353,52 +358,132 @@ def verify_crypt_remote(config: BackupConfig) -> None:
     print("PASS: Encrypted rclone configuration verified.")
 
 
-def upload_backup(config: BackupConfig,backup_file: Path) -> None:
 
-    if os.getenv(config.authorization_flag) != "1":
-        raise RuntimeError("Offsite backup not authorized")
-    
-    if config.remote is None:
-        raise RuntimeError(
-        "Offsite backup is not authorized for this target"
-        )
+def verify_backup_pair(
+    config: BackupConfig,
+    backup_file: Path,
+) -> tuple[Path, Path]:
+    """Validate a backup archive and its checksum manifest."""
 
-    backup_file = Path(backup_file).resolve()
+    backup_file = Path(backup_file)
 
+    # 1. Validate the expected directory and filename.
     expected_dir = config.backup_dir.resolve()
 
     if (
-        backup_file.parent != expected_dir
+        backup_file.parent.resolve() != expected_dir
         or not backup_file.name.startswith(
             f"{config.database}_"
         )
         or backup_file.suffix != ".dump"
     ):
-        raise RuntimeError("Unexpected backup file location or name")
+        raise BackupIntegrityError(
+            "Unexpected backup file location or name"
+        )
 
-    if not backup_file.is_file():
-        raise RuntimeError("Backup file does not exist")
+    # Resolve the parent without following a possible
+    # symbolic link at the archive filename.
+    backup_file = expected_dir / backup_file.name
 
+    # 2. Validate archive existence and file type.
+    try:
+        file_info = backup_file.lstat()
+
+    except FileNotFoundError as exc:
+        raise BackupIntegrityError(
+            "Backup file does not exist"
+        ) from exc
+
+    if not stat.S_ISREG(file_info.st_mode):
+        raise BackupIntegrityError(
+            "Invalid backup file type"
+        )
+
+    # 3. Reject empty archives.
+    if file_info.st_size == 0:
+        raise BackupIntegrityError(
+            "Backup file is empty"
+        )
+
+    # 4. Validate checksum existence and file type.
     checksum_file = Path(str(backup_file) + ".sha256")
 
-    if not checksum_file.is_file():
-        raise RuntimeError("Checksum file is missing")
+    try:
+        checksum_info = checksum_file.lstat()
 
-    # Verify the manifest refers to THIS backup.
-    manifest = checksum_file.read_text(
-        encoding="utf-8"
-    ).strip().split(maxsplit=1)
+    except FileNotFoundError as exc:
+        raise BackupIntegrityError(
+            "Checksum file is missing"
+        ) from exc
 
-    if len(manifest) != 2 or manifest[1] != backup_file.name:
-        raise RuntimeError("Invalid checksum manifest")
+    if not stat.S_ISREG(checksum_info.st_mode):
+        raise BackupIntegrityError(
+            "Invalid checksum file type"
+        )
 
+    # 5. Read and validate the checksum manifest.
+    try:
+        manifest = checksum_file.read_text(
+            encoding="utf-8"
+        ).strip().split(maxsplit=1)
+
+    except UnicodeDecodeError as exc:
+        raise BackupIntegrityError(
+            "Invalid checksum manifest"
+        ) from exc
+
+    if (
+        len(manifest) != 2
+        or manifest[1] != backup_file.name
+    ):
+        raise BackupIntegrityError(
+            "Invalid checksum manifest"
+        )
+
+    expected_digest = manifest[0]
+
+    if re.fullmatch(
+        r"[0-9a-f]{64}", expected_digest
+    ) is None:
+        raise BackupIntegrityError(
+            "Invalid checksum manifest"
+        )
+
+    # 6. Calculate the actual SHA-256 digest.
     with backup_file.open("rb") as file:
-        actual_hash = hashlib.file_digest(
+        actual_digest = hashlib.file_digest(
             file, "sha256"
         ).hexdigest()
 
-    if actual_hash != manifest[0]:
-        raise RuntimeError("Backup checksum mismatch")
+    # 7. Verify archive integrity.
+    if actual_digest != expected_digest:
+        raise BackupIntegrityError(
+            "Backup checksum mismatch"
+        )
+
+    return backup_file, checksum_file
+
+
+def upload_backup(
+    config: BackupConfig,
+    backup_file: Path,
+) -> None:
+    """Upload verified backup artifacts to an approved remote."""
+
+    if os.getenv(config.authorization_flag) != "1":
+        raise RuntimeError(
+            "Offsite backup not authorized"
+        )
+
+    if config.remote is None:
+        raise RuntimeError(
+            "Offsite backup is not authorized for this target"
+        )
+
+    backup_file, checksum_file = verify_backup_pair(
+        config,
+        backup_file,
+    )
 
     verify_crypt_remote(config)
 
@@ -415,6 +500,7 @@ def upload_backup(config: BackupConfig,backup_file: Path) -> None:
         )
 
     print("PASS: Encrypted offsite upload completed.")
+
 
 
 def parse_backup_timestamp(

@@ -1085,3 +1085,153 @@ def test_backup_is_due_rejects_non_utc_datetime(field):
 
     with pytest.raises(ValueError):
         backup.backup_is_due(last_success, now)
+
+@pytest.mark.parametrize("target", ["perf", "app"])
+def test_verify_backup_pair_accepts_valid_artifacts(
+    monkeypatch, tmp_path, target
+):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+
+    config = backup.get_target_config(target)
+
+    config.backup_dir.mkdir(parents=True)
+
+    backup_file = config.backup_dir / (
+        f"{config.database}_"
+        "20261128T182151Z_e298f6a37868.dump"
+    )
+
+    data = b"synthetic backup data"
+
+    backup_file.write_bytes(data)
+
+    checksum_file = Path(str(backup_file) + ".sha256")
+
+    digest = hashlib.sha256(data).hexdigest()
+
+    checksum_file.write_text(
+        f"{digest}  {backup_file.name}\n",
+        encoding="utf-8",
+    )
+
+    def forbidden_command(*args, **kwargs):
+        pytest.fail(
+            "Integrity validation must not execute commands"
+        )
+
+    monkeypatch.setattr(
+        backup.subprocess,
+        "run",
+        forbidden_command,
+    )
+
+    result = backup.verify_backup_pair(
+        config,
+        backup_file,
+    )
+
+    assert result == (
+        backup_file.resolve(),
+        checksum_file.resolve(),
+    )
+
+@pytest.mark.parametrize(
+    "scenario, expected_error",
+    [
+        (
+            "missing_archive",
+            "Backup file does not exist",
+        ),
+        (
+            "missing_checksum",
+            "Checksum file is missing",
+        ),
+        (
+            "corrupted_archive",
+            "Backup checksum mismatch",
+        ),
+        (
+            "invalid_manifest",
+            "Invalid checksum manifest",
+        ),
+        (
+            "invalid_digest",
+            "Invalid checksum manifest",
+        ),
+        (
+            "wrong_database",
+            "Unexpected backup file location or name",
+        ),
+        (
+            "wrong_directory",
+            "Unexpected backup file location or name",
+        ),
+        (
+            "empty_archive",
+            "Backup file is empty",
+        ),
+    ],
+)
+def test_verify_backup_pair_rejects_invalid_artifacts(
+    monkeypatch, tmp_path, scenario, expected_error
+):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+
+    config = backup.get_target_config("app")
+
+    backup_dir = config.backup_dir
+    database = config.database
+
+    if scenario == "wrong_directory":
+        backup_dir = tmp_path / "unexpected-directory"
+
+    if scenario == "wrong_database":
+        database = "client_intake_perf"
+
+    backup_dir.mkdir(parents=True)
+
+    backup_file = backup_dir / (
+        f"{database}_"
+        "20261128T182151Z_e298f6a37868.dump"
+    )
+
+    data = (
+        b"" if scenario == "empty_archive"
+        else b"synthetic backup data"
+    )
+
+    backup_file.write_bytes(data)
+
+    checksum_file = Path(str(backup_file) + ".sha256")
+
+    digest = hashlib.sha256(data).hexdigest()
+    manifest_name = backup_file.name
+
+    if scenario == "invalid_manifest":
+        manifest_name = "another_backup.dump"
+
+    if scenario == "invalid_digest":
+        digest = "invalid-digest"
+
+    checksum_file.write_text(
+        f"{digest}  {manifest_name}\n",
+        encoding="utf-8",
+    )
+
+    if scenario == "missing_archive":
+        backup_file.unlink()
+
+    elif scenario == "missing_checksum":
+        checksum_file.unlink()
+
+    elif scenario == "corrupted_archive":
+        backup_file.write_bytes(b"corrupted data")
+
+    with pytest.raises(
+        backup.BackupIntegrityError,
+        match=expected_error,
+    ):
+        backup.verify_backup_pair(
+            config,
+            backup_file,
+        )
