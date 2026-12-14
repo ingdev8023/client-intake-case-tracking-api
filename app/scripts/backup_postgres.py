@@ -12,6 +12,11 @@ from contextlib import contextmanager
 from configparser import ConfigParser, Error as ConfigError
 from dataclasses import dataclass
 import argparse
+import re
+from datetime import datetime, timedelta, timezone
+
+#global
+BACKUP_INTERVAL = timedelta(days=30)
 
 def parse_arguments(
     argv: list[str] | None = None,
@@ -411,6 +416,57 @@ def upload_backup(config: BackupConfig,backup_file: Path) -> None:
 
     print("PASS: Encrypted offsite upload completed.")
 
+
+def parse_backup_timestamp(
+    filename: str,
+    database: str,
+) -> datetime:
+    """Extract a UTC timestamp from a valid backup filename."""
+    
+    pattern = (
+    rf"{re.escape(database)}_"
+    rf"(?P<timestamp>[0-9]{{8}}T[0-9]{{6}}Z)_"
+    rf"[a-f0-9]{{12}}\.dump"
+)
+    filename_check = re.fullmatch(pattern, filename)
+
+    if not filename_check:
+        raise ValueError(f"Invalid backup filename: {filename!r}")
+        
+    timestamp = datetime.strptime(
+        filename_check.group("timestamp"),
+        "%Y%m%dT%H%M%SZ",
+        )
+    
+    return timestamp.replace(tzinfo=timezone.utc)    
+
+def backup_is_due(
+    last_success: datetime | None,
+    now: datetime,
+) -> bool:
+    """Determine whether a local backup is due."""
+
+    
+    
+    if now.utcoffset() != timedelta(0):
+        raise ValueError(
+            "Current timestamp must be timezone-aware UTC"
+        )
+
+    if last_success is None:
+        return True
+
+    if last_success.utcoffset() != timedelta(0):
+        raise ValueError(
+            "Backup timestamp must be timezone-aware UTC"
+        )
+
+    if last_success > now:
+        raise ValueError(
+            "Backup timestamp cannot be in the future"
+        )
+
+    return now - last_success >= BACKUP_INTERVAL
 
 def main(argv: list[str] | None = None):
     stage = "preflight"

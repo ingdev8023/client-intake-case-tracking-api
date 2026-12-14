@@ -6,6 +6,7 @@ import time
 import hashlib
 from dataclasses import FrozenInstanceError
 from types import SimpleNamespace
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -944,3 +945,143 @@ def test_main_rejects_app_offsite_before_execution(
         ])
 
     assert exc.value.code == 2
+
+def test_parse_backup_timestamp_accepts_valid_filename():
+
+    result = backup.parse_backup_timestamp(
+        "client_intake_dev_20261128T182151Z_e298f6a37868.dump",
+        "client_intake_dev",
+    )
+
+    assert result == datetime(
+        2026, 11, 28, 18, 21, 51,
+        tzinfo=timezone.utc,
+    )
+
+    assert result.tzinfo == timezone.utc
+
+
+@pytest.mark.parametrize(
+    "filename",
+    [
+        # Incorrect database.
+        "client_intake_perf_20261128T182151Z_e298f6a37868.dump",
+
+        # Impossible calendar date.
+        "client_intake_dev_20260230T182151Z_e298f6a37868.dump",
+
+        # Incomplete backup.
+        "client_intake_dev_20261128T182151Z_e298f6a37868.dump.partial",
+
+        # Invalid unique identifier.
+        "client_intake_dev_20261128T182151Z_invalid.dump",
+
+        # Missing UTC indicator.
+        "client_intake_dev_20261128T182151_e298f6a37868.dump",
+
+        # Checksum instead of an archive.
+        "client_intake_dev_20261128T182151Z_e298f6a37868.dump.sha256",
+        "client_intake_dev_20261128T182151Z_e298f6a37868Xdump",
+    ],
+)
+def test_parse_backup_timestamp_rejects_invalid_filename(
+    filename,
+):
+    with pytest.raises(ValueError):
+        backup.parse_backup_timestamp(
+            filename,
+            "client_intake_dev",
+        )
+
+
+@pytest.mark.parametrize(
+    "elapsed, expected",
+    [
+        (timedelta(days=0), False),
+        (timedelta(days=29), False),
+        (timedelta(days=30, seconds=-1), False),
+        (timedelta(days=30), True),
+        (timedelta(days=30, seconds=1), True),
+        (timedelta(days=31), True),
+    ],
+)
+def test_backup_is_due_respects_interval(
+    elapsed, expected
+):
+    last_success = datetime(
+        2026, 11, 28,
+        tzinfo=timezone.utc,
+    )
+
+    now = last_success + elapsed
+
+    assert backup.backup_is_due(
+        last_success, now
+    ) is expected
+
+def test_backup_is_due_without_previous_backup():
+
+    now = datetime(
+        2026, 12, 2,
+        tzinfo=timezone.utc,
+    )
+
+    assert backup.backup_is_due(None, now) is True
+
+def test_backup_is_due_rejects_future_timestamp():
+
+    now = datetime(
+        2026, 12, 2,
+        tzinfo=timezone.utc,
+    )
+
+    last_success = now + timedelta(days=10)
+
+    with pytest.raises(ValueError):
+        backup.backup_is_due(last_success, now)
+
+
+@pytest.mark.parametrize("naive_field", ["last_success", "now"])
+def test_backup_is_due_rejects_naive_datetime(
+    naive_field,
+):
+    last_success = datetime(
+        2026, 11, 28,
+        tzinfo=timezone.utc,
+    )
+
+    now = last_success + timedelta(days=30)
+
+    if naive_field == "last_success":
+        last_success = last_success.replace(tzinfo=None)
+    else:
+        now = now.replace(tzinfo=None)
+
+    with pytest.raises(ValueError):
+        backup.backup_is_due(last_success, now)
+
+def test_backup_is_due_validates_now_without_previous_backup():
+
+    now = datetime(2026, 12, 14)
+
+    with pytest.raises(ValueError):
+        backup.backup_is_due(None, now)
+
+@pytest.mark.parametrize("field", ["now", "last_success"])
+def test_backup_is_due_rejects_non_utc_datetime(field):
+
+    last_success = datetime(
+        2026, 11, 1, tzinfo=timezone.utc
+    )
+
+    now = last_success + timedelta(days=30)
+
+    other_timezone = timezone(timedelta(hours=-5))
+
+    if field == "now":
+        now = now.astimezone(other_timezone)
+    else:
+        last_success = last_success.astimezone(other_timezone)
+
+    with pytest.raises(ValueError):
+        backup.backup_is_due(last_success, now)
