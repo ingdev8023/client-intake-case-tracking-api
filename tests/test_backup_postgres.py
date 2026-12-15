@@ -1235,3 +1235,244 @@ def test_verify_backup_pair_rejects_invalid_artifacts(
             config,
             backup_file,
         )
+
+@pytest.fixture
+def app_backup_config(monkeypatch, tmp_path):
+
+    monkeypatch.setattr(
+        Path, "home", lambda: tmp_path
+    )
+
+    config = backup.get_target_config("app")
+
+    config.backup_dir.mkdir(parents=True)
+
+    return config
+
+def write_test_backup(
+    config,
+    timestamp,
+    data=b"synthetic backup",
+):
+    backup_file = config.backup_dir / (
+        f"{config.database}_"
+        f"{timestamp}_e298f6a37868.dump"
+    )
+
+    backup_file.write_bytes(data)
+
+    checksum_file = Path(
+        str(backup_file) + ".sha256"
+    )
+
+    digest = hashlib.sha256(data).hexdigest()
+
+    checksum_file.write_text(
+        f"{digest}  {backup_file.name}\n",
+        encoding="utf-8",
+    )
+
+    return backup_file, checksum_file
+
+
+
+def test_find_latest_valid_backup_selects_latest(
+    app_backup_config, capsys
+):
+    config = app_backup_config
+
+    now = datetime(
+        2026, 12, 14,
+        tzinfo=timezone.utc,
+    )
+
+    # Two valid recovery points.
+    write_test_backup(
+        config, "20261109T000000Z"
+    )
+
+    write_test_backup(
+        config, "20261129T000000Z"
+    )
+
+    # More recent, but corrupted.
+    corrupted, _ = write_test_backup(
+        config, "20261212T000000Z"
+    )
+
+    corrupted.write_bytes(b"corrupted data")
+
+    # More recent, but incomplete.
+    incomplete, checksum = write_test_backup(
+        config, "20261213T000000Z"
+    )
+
+    checksum.unlink()
+
+    # Valid checksum, but future timestamp.
+    future, _ = write_test_backup(
+        config, "20261224T000000Z"
+    )
+
+    result = backup.find_latest_valid_backup(
+        config, now
+    )
+
+    assert result == datetime(
+        2026, 11, 29,
+        tzinfo=timezone.utc,
+    )
+
+    assert backup.backup_is_due(
+        result, now
+    ) is False
+
+    # Invalid artifacts must be preserved.
+    assert corrupted.exists()
+    assert incomplete.exists()
+    assert future.exists()
+
+    # Invalid artifacts must be reported.
+    captured = capsys.readouterr()
+
+    assert corrupted.name in captured.out
+    assert incomplete.name in captured.out
+    assert future.name in captured.out
+
+
+@pytest.mark.parametrize(
+    "include_partial", [False, True]
+)
+def test_find_latest_valid_backup_without_candidates(
+    app_backup_config, include_partial
+):
+    config = app_backup_config
+
+    if include_partial:
+        partial_file = config.backup_dir / (
+            f"{config.database}_"
+            "20261214T000000Z_e298f6a37868.dump.partial"
+        )
+
+        partial_file.write_bytes(b"incomplete backup")
+
+    now = datetime(
+        2026, 12, 14,
+        tzinfo=timezone.utc,
+    )
+
+    result = backup.find_latest_valid_backup(
+        config, now
+    )
+
+    assert result is None
+
+    assert backup.backup_is_due(
+        result, now
+    ) is True
+
+    if include_partial:
+        assert partial_file.exists()
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "corrupted",
+        "missing_checksum",
+        "future",
+        "invalid_timestamp",
+    ],
+)
+def test_find_latest_valid_backup_excludes_invalid_artifacts(
+    app_backup_config, scenario, capsys
+):
+    config = app_backup_config
+
+    now = datetime(
+        2026, 12, 14,
+        tzinfo=timezone.utc,
+    )
+
+    timestamp = "20261210T000000Z"
+
+    if scenario == "future":
+        timestamp = "20261224T000000Z"
+
+    elif scenario == "invalid_timestamp":
+        timestamp = "20260230T000000Z"
+
+    backup_file, checksum_file = write_test_backup(
+        config, timestamp
+    )
+
+    if scenario == "corrupted":
+        backup_file.write_bytes(b"corrupted")
+
+    elif scenario == "missing_checksum":
+        checksum_file.unlink()
+
+    result = backup.find_latest_valid_backup(
+        config, now
+    )
+
+    assert result is None
+    assert backup_file.exists()
+
+    captured = capsys.readouterr()
+
+    assert backup_file.name in captured.out
+
+def test_find_latest_valid_backup_propagates_permission_error(
+    app_backup_config, monkeypatch
+):
+    config = app_backup_config
+
+    write_test_backup(
+        config, "20261210T000000Z"
+    )
+
+    now = datetime(
+        2026, 12, 14,
+        tzinfo=timezone.utc,
+    )
+
+    def fake_verify_backup_pair(config, backup_file):
+        raise PermissionError("Access denied")
+
+    monkeypatch.setattr(
+        backup,
+        "verify_backup_pair",
+        fake_verify_backup_pair,
+    )
+
+    with pytest.raises(PermissionError):
+        backup.find_latest_valid_backup(
+            config, now
+        )
+
+def test_find_latest_valid_backup_rejects_missing_directory(
+    app_backup_config,
+):
+    config = app_backup_config
+
+    config.backup_dir.rmdir()
+
+    now = datetime(
+        2026, 12, 14,
+        tzinfo=timezone.utc,
+    )
+
+    with pytest.raises(FileNotFoundError):
+        backup.find_latest_valid_backup(
+            config, now
+        )
+
+def test_find_latest_valid_backup_rejects_naive_now(
+    app_backup_config,
+):
+    now = datetime(2026, 12, 14)
+
+    with pytest.raises(ValueError):
+        backup.find_latest_valid_backup(
+            app_backup_config, now
+        )

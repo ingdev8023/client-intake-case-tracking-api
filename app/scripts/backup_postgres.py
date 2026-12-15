@@ -554,6 +554,67 @@ def backup_is_due(
 
     return now - last_success >= BACKUP_INTERVAL
 
+
+def find_latest_valid_backup(
+    config: BackupConfig,
+    now: datetime,
+) -> datetime | None:
+    """Find the latest eligible local backup timestamp."""
+
+    # Validate the current timestamp before accessing the filesystem.
+    if now.utcoffset() != timedelta(0):
+        raise ValueError(
+            "Current timestamp must be timezone-aware UTC"
+        )
+
+    latest: datetime | None = None
+
+    for backup_file in config.backup_dir.iterdir():
+
+        # Ignore checksum manifests, lock files and partial backups.
+        if backup_file.suffix != ".dump":
+            continue
+
+        # Validate and extract the backup timestamp.
+        try:
+            timestamp = parse_backup_timestamp(
+                backup_file.name,
+                config.database,
+            )
+
+        except ValueError:
+            print(
+                f"WARN: Invalid backup filename: "
+                f"{backup_file.name!r}"
+            )
+            continue
+
+        # Exclude future timestamps from scheduling decisions.
+        if timestamp > now:
+            print(
+                f"WARN: Future backup timestamp: "
+                f"{backup_file.name!r}"
+            )
+            continue
+
+        # Verify the archive and its checksum manifest.
+        try:
+            verify_backup_pair(config, backup_file)
+
+        except BackupIntegrityError as exc:
+            print(
+                f"WARN: Invalid backup artifact: "
+                f"{backup_file.name!r}: {exc}"
+            )
+            continue
+
+        # Update the latest eligible recovery point.
+        if latest is None or timestamp > latest:
+            latest = timestamp
+
+    return latest
+
+
 def main(argv: list[str] | None = None):
     stage = "preflight"
 
