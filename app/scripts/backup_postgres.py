@@ -3,7 +3,6 @@
 import os
 import shutil
 import subprocess
-from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 import hashlib
@@ -16,7 +15,6 @@ import re
 import stat
 from datetime import datetime, timedelta, timezone
 
-#global
 BACKUP_INTERVAL = timedelta(days=30)
 
 class BackupIntegrityError(RuntimeError):
@@ -124,7 +122,7 @@ def backup_lock(config: BackupConfig):
 
     fd = os.open(
         lock_path,
-        os.O_CREAT | os.O_RDWR,
+        os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW,
         0o600,
     )
 
@@ -132,6 +130,8 @@ def backup_lock(config: BackupConfig):
 
     try:
         try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise RuntimeError("Invalid backup lock file type")
             fcntl.flock(
                 fd,
                 fcntl.LOCK_EX | fcntl.LOCK_NB,
@@ -145,9 +145,6 @@ def backup_lock(config: BackupConfig):
         yield
 
     finally:
-        if acquired:
-            fcntl.flock(fd, fcntl.LOCK_UN)
-
         os.close(fd)
 
 
@@ -201,6 +198,29 @@ def verify_environment(config: BackupConfig) -> None:
     print(f"Database verified: {config.database}")
     print(f"Role verified: {config.role}")
 
+def sync_file(path: Path) -> None:
+    """Synchronize file contents to persistent storage."""
+
+    with path.open("r+b") as file:
+        os.fsync(file.fileno())
+
+
+def sync_directory(path: Path) -> None:
+    """Synchronize directory metadata on POSIX systems."""
+
+    if os.name != "posix":
+        return
+
+    fd = os.open(
+        path,
+        os.O_RDONLY | os.O_DIRECTORY,
+    )
+
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
 def create_backup(config: BackupConfig) -> Path:
     """Create and verify a backup of the selected database."""
 
@@ -242,7 +262,9 @@ def create_backup(config: BackupConfig) -> Path:
                 "-U", config.role,
                 "-d", config.database,
                 "--format=custom",
+                "--lock-wait-timeout=5s",
                 "--file", str(partial_file),
+                
             ],
             capture_output=True,
             text=True,
@@ -285,16 +307,29 @@ def create_backup(config: BackupConfig) -> Path:
         )
 
         # Publish the checksum first.
+        
+# Synchronize both temporary artifacts before publishing.
+        sync_file(partial_file)
+        sync_file(checksum_partial)
+
+# Publish the checksum first.
         checksum_partial.rename(checksum_file)
 
-        # Publish the dump LAST.
-        # Its final filename is our completion marker.
+# Make the checksum directory entry durable.
+        sync_directory(config.backup_dir)
+
+# Publish the archive LAST.
+# Its final filename remains our completion marker.
         try:
             partial_file.rename(final_file)
+
         except BaseException:
-            # If the final rename fails, remove the published checksum.
             checksum_file.unlink(missing_ok=True)
             raise
+
+        # Synchronize the final archive directory entry.
+        sync_directory(config.backup_dir)
+
 
         print(f"Backup created: {final_file}")
         print(f"Backup size: {final_file.stat().st_size} bytes")
@@ -303,13 +338,15 @@ def create_backup(config: BackupConfig) -> Path:
         return final_file
     
     finally:
-        if partial_file is not None:
-            partial_file.unlink(missing_ok=True)
-
-        if checksum_partial is not None:
-            checksum_partial.unlink(missing_ok=True)
-
-        os.umask(old_umask)
+        try:
+            try:
+                if partial_file is not None:
+                    partial_file.unlink(missing_ok=True)
+            finally:
+                if checksum_partial is not None:
+                    checksum_partial.unlink(missing_ok=True)
+        finally:
+            os.umask(old_umask)
 
 def verify_crypt_remote(config: BackupConfig) -> None:
     """Verify rclone uses the approved encrypted destination."""

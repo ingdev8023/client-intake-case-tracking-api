@@ -266,6 +266,92 @@ def test_successful_backup_returns_verified_file(
         hashlib.sha256(data).hexdigest()
     )
 
+def test_sync_failure_does_not_publish_backup(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(
+        Path, "home", lambda: tmp_path
+    )
+
+    config = backup.get_target_config("perf")
+
+    def fake_run(command, **kwargs):
+        if command[0] == "pg_dump":
+            output = Path(
+                command[command.index("--file") + 1]
+            )
+
+            output.write_bytes(b"synthetic backup")
+
+            return subprocess.CompletedProcess(
+                command, 0
+            )
+
+        if command[0] == "pg_restore":
+            return subprocess.CompletedProcess(
+                command,
+                0,
+                stdout="TABLE public cases",
+            )
+
+        pytest.fail(f"Unexpected command: {command}")
+
+    def failed_sync(path):
+        raise OSError("Simulated synchronization failure")
+
+    monkeypatch.setattr(
+        backup.subprocess, "run", fake_run
+    )
+
+    monkeypatch.setattr(
+        backup, "sync_file", failed_sync
+    )
+
+    with pytest.raises(
+        OSError,
+        match="Simulated synchronization failure",
+    ):
+        backup.create_backup(config)
+
+    assert list(config.backup_dir.iterdir()) == []
+
+@pytest.mark.skipif(
+    os.name != "posix",
+    reason="Linux symbolic-link security test",
+)
+@pytest.mark.parametrize(
+    "artifact", ["archive", "checksum"]
+)
+def test_verify_backup_pair_rejects_symlinks(
+    app_backup_config, tmp_path, artifact
+):
+    config = app_backup_config
+
+    backup_file, checksum_file = write_test_backup(
+        config, "20261210T000000Z"
+    )
+
+    selected = (
+        backup_file
+        if artifact == "archive"
+        else checksum_file
+    )
+
+    external_file = tmp_path / "external-file"
+
+    external_file.write_bytes(selected.read_bytes())
+
+    selected.unlink()
+    selected.symlink_to(external_file)
+
+    with pytest.raises(
+        backup.BackupIntegrityError,
+        match="Invalid .* file type",
+    ):
+        backup.verify_backup_pair(
+            config, backup_file
+        )
+
 def test_upload_rejects_corrupted_backup(monkeypatch, tmp_path):
     monkeypatch.setenv("RUN_PERF_BACKUP", "1")
     monkeypatch.setattr(backup.Path, "home", lambda: tmp_path)
