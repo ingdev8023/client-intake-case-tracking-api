@@ -1476,3 +1476,233 @@ def test_find_latest_valid_backup_rejects_naive_now(
         backup.find_latest_valid_backup(
             app_backup_config, now
         )
+
+
+@pytest.mark.parametrize("target", ["perf", "app"])
+def test_parse_arguments_accepts_if_due(target):
+
+    args = backup.parse_arguments([
+        "--target", target,
+        "--mode", "local",
+        "--if-due",
+    ])
+
+    assert args.target == target
+    assert args.mode == "local"
+    assert args.if_due is True
+
+def test_parse_arguments_rejects_scheduled_offsite():
+
+    with pytest.raises(SystemExit) as exc:
+        backup.parse_arguments([
+            "--target", "perf",
+            "--mode", "offsite",
+            "--if-due",
+        ])
+
+    assert exc.value.code == 2
+
+
+@pytest.mark.parametrize(
+    "scheduled, age, should_create",
+    [
+        (True, 29, False),
+        (True, 30, True),
+        (True, 31, True),
+        (True, None, True),
+        (False, 1, True),
+    ],
+)
+def test_main_scheduling_policy(
+    app_backup_config,
+    monkeypatch,
+    capsys,
+    scheduled,
+    age,
+    should_create,
+):
+    from contextlib import contextmanager
+
+    calls = []
+    lock_active = False
+
+    def fake_verify_environment(config):
+        assert config == app_backup_config
+        calls.append("verify_environment")
+
+    @contextmanager
+    def fake_backup_lock(config):
+        nonlocal lock_active
+
+        assert config == app_backup_config
+
+        lock_active = True
+        calls.append("acquire_lock")
+
+        try:
+            yield
+        finally:
+            lock_active = False
+            calls.append("release_lock")
+
+    def fake_find_latest(config, now):
+        assert config == app_backup_config
+        assert lock_active is True
+
+        calls.append("reconcile")
+
+        if age is None:
+            return None
+
+        return now - timedelta(days=age)
+
+    def fake_create_backup(config):
+        assert config == app_backup_config
+        assert lock_active is True
+
+        calls.append("create_backup")
+
+        return config.backup_dir / "test.dump"
+
+    def forbidden_operation(*args, **kwargs):
+        pytest.fail("Unexpected external operation")
+
+    monkeypatch.setattr(
+        backup,
+        "verify_environment",
+        fake_verify_environment,
+    )
+
+    monkeypatch.setattr(
+        backup,
+        "backup_lock",
+        fake_backup_lock,
+    )
+
+    monkeypatch.setattr(
+        backup,
+        "find_latest_valid_backup",
+        fake_find_latest,
+    )
+
+    monkeypatch.setattr(
+        backup,
+        "create_backup",
+        fake_create_backup,
+    )
+
+    monkeypatch.setattr(
+        backup,
+        "upload_backup",
+        forbidden_operation,
+    )
+
+    monkeypatch.setattr(
+        backup,
+        "verify_crypt_remote",
+        forbidden_operation,
+    )
+
+    monkeypatch.setattr(
+        backup.subprocess,
+        "run",
+        forbidden_operation,
+    )
+
+    argv = [
+        "--target", "app",
+        "--mode", "local",
+    ]
+
+    if scheduled:
+        argv.append("--if-due")
+
+    backup.main(argv)
+
+    expected_calls = [
+        "verify_environment",
+        "acquire_lock",
+    ]
+
+    if scheduled:
+        expected_calls.append("reconcile")
+
+    if should_create:
+        expected_calls.append("create_backup")
+
+    expected_calls.append("release_lock")
+
+    assert calls == expected_calls
+    assert lock_active is False
+
+    captured = capsys.readouterr()
+
+    if should_create:
+        assert "PASS: Local backup completed." in captured.out
+    else:
+        assert "SKIP: Local backup is not due." in captured.out
+        assert "PASS: Local backup completed." not in captured.out
+
+
+def test_scheduled_backup_stops_on_reconciliation_error(
+    app_backup_config,
+    monkeypatch,
+    capsys,
+):
+    from contextlib import nullcontext
+
+    def fake_find_latest(config, now):
+        raise PermissionError("Access denied")
+
+    def forbidden_backup(*args, **kwargs):
+        pytest.fail(
+            "Backup must not execute after reconciliation failure"
+        )
+
+    monkeypatch.setattr(
+        backup,
+        "verify_environment",
+        lambda config: None,
+    )
+
+    monkeypatch.setattr(
+        backup,
+        "backup_lock",
+        lambda config: nullcontext(),
+    )
+
+    monkeypatch.setattr(
+        backup,
+        "find_latest_valid_backup",
+        fake_find_latest,
+    )
+
+    monkeypatch.setattr(
+        backup,
+        "create_backup",
+        forbidden_backup,
+    )
+
+    monkeypatch.setattr(
+        backup.subprocess,
+        "run",
+        forbidden_backup,
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        backup.main([
+            "--target", "app",
+            "--mode", "local",
+            "--if-due",
+        ])
+
+    assert exc.value.code == 1
+
+    captured = capsys.readouterr()
+
+    assert (
+        "Backup workflow failed during backup reconciliation"
+        in captured.out
+    )
+
+    assert "PASS: Local backup completed." not in captured.out

@@ -52,6 +52,12 @@ def parse_arguments(
         help="Backup execution mode",
     )
 
+    parser.add_argument(
+    "--if-due",
+    action="store_true",
+    help="Create a local backup only when the backup interval has elapsed",
+)
+
     args = parser.parse_args(argv)
 
     if args.mode not in combinations[args.target]:
@@ -59,6 +65,11 @@ def parse_arguments(
             f"Mode {args.mode!r} is not allowed "
             f"for target {args.target!r}"
         )
+
+    if args.if_due and args.mode != "local":
+        parser.error(
+        "--if-due is only supported in local mode"
+    )
 
     return args
 
@@ -615,6 +626,7 @@ def find_latest_valid_backup(
     return latest
 
 
+
 def main(argv: list[str] | None = None):
     stage = "preflight"
 
@@ -627,26 +639,57 @@ def main(argv: list[str] | None = None):
         stage = "lock acquisition"
 
         with backup_lock(config):
+
+            if args.if_due:
+                stage = "backup reconciliation"
+
+                now = datetime.now(timezone.utc)
+
+                latest = find_latest_valid_backup(
+                    config,
+                    now,
+                )
+
+                stage = "scheduling decision"
+
+                if not backup_is_due(latest, now):
+                    print(
+                        "SKIP: Local backup is not due."
+                    )
+
+                    stage = "lock release"
+                    return
+
             stage = "local backup"
+
             backup_file = create_backup(config)
+
             print("PASS: Local backup completed.")
 
-            if args.mode == 'offsite':
+            if args.mode == "offsite":
                 stage = "offsite upload"
+
                 upload_backup(config, backup_file)
 
-        print(f"PASS: Requested backup mode completed: {args.mode}")
+            stage = "lock release"
+
+        print(
+            f"PASS: Requested backup mode completed: "
+            f"{args.mode}"
+        )
 
     except (
         RuntimeError,
         subprocess.CalledProcessError,
         subprocess.TimeoutExpired,
         OSError,
+        ValueError,
     ) as exc:
         print(
             f"Backup workflow failed during {stage}: "
             f"{type(exc).__name__}"
         )
+
         raise SystemExit(1) from None
 
 
