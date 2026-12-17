@@ -1792,3 +1792,349 @@ def test_scheduled_backup_stops_on_reconciliation_error(
     )
 
     assert "PASS: Local backup completed." not in captured.out
+
+@pytest.mark.skipif(
+    os.name != "posix",
+    reason="Requires POSIX file locking",
+)
+def test_backup_locks_are_independent_between_targets(
+    app_backup_config,
+):
+    perf_config = backup.get_target_config("perf")
+
+    with backup.backup_lock(app_backup_config):
+
+        with backup.backup_lock(perf_config):
+
+            assert (
+                app_backup_config.backup_dir
+                / "backup.lock"
+            ).exists()
+
+            assert (
+                perf_config.backup_dir
+                / "backup.lock"
+            ).exists()
+
+@pytest.mark.skipif(
+    os.name != "posix",
+    reason="Requires POSIX symbolic links",
+)
+def test_backup_lock_rejects_symlink(
+    app_backup_config, tmp_path
+):
+    import errno
+
+    config = app_backup_config
+
+    external_file = tmp_path / "protected-file"
+
+    external_file.write_bytes(b"protected content")
+
+    lock_path = config.backup_dir / "backup.lock"
+
+    lock_path.symlink_to(external_file)
+
+    with pytest.raises(OSError) as exc:
+        with backup.backup_lock(config):
+            pytest.fail("Symbolic link lock was accepted")
+
+    assert exc.value.errno == errno.ELOOP
+
+    assert external_file.read_bytes() == b"protected content"
+
+
+
+@pytest.mark.skipif(
+    os.name != "posix",
+    reason="Requires POSIX process termination",
+)
+def test_backup_recovers_after_process_termination(
+    app_backup_config, tmp_path
+):
+    import sys
+    import select
+    import signal
+
+    config = app_backup_config
+
+    child_code = """
+import time
+from app.scripts.backup_postgres import (
+    backup_lock,
+    get_target_config,
+)
+
+config = get_target_config("app")
+
+with backup_lock(config):
+    partial = config.backup_dir / "interrupted.dump.partial"
+
+    partial.write_bytes(b"incomplete backup")
+
+    print("READY", flush=True)
+
+    time.sleep(60)
+"""
+
+    child = subprocess.Popen(
+        [sys.executable, "-c", child_code],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env={
+            **os.environ,
+            "HOME": str(tmp_path),
+        },
+    )
+
+    try:
+        ready, _, _ = select.select(
+            [child.stdout], [], [], 10
+        )
+
+        assert ready, "Child process did not become ready"
+
+        assert child.stdout.readline().strip() == "READY"
+
+        with pytest.raises(
+            RuntimeError,
+            match="already running",
+        ):
+            with backup.backup_lock(config):
+                pytest.fail("Overlapping lock acquired")
+
+        child.kill()
+        child.wait(timeout=5)
+
+        assert child.returncode == -signal.SIGKILL
+
+        partial = (
+            config.backup_dir
+            / "interrupted.dump.partial"
+        )
+
+        assert partial.exists()
+
+        # The lock must now be available again.
+        with backup.backup_lock(config):
+
+            latest = backup.find_latest_valid_backup(
+                config,
+                datetime.now(timezone.utc),
+            )
+
+            assert latest is None
+
+        # Reconciliation must preserve the partial artifact.
+        assert partial.exists()
+
+    finally:
+        if child.poll() is None:
+            child.kill()
+
+        child.communicate(timeout=5)
+
+@pytest.fixture
+def synthetic_dump_commands(monkeypatch):
+
+    def fake_run(command, **kwargs):
+
+        if command[0] == "pg_dump":
+            output = Path(
+                command[command.index("--file") + 1]
+            )
+
+            output.write_bytes(b"synthetic backup")
+
+            return subprocess.CompletedProcess(
+                command, 0
+            )
+
+        if command[0] == "pg_restore":
+            return subprocess.CompletedProcess(
+                command,
+                0,
+                stdout="TABLE public cases",
+            )
+
+        pytest.fail(f"Unexpected command: {command}")
+
+    monkeypatch.setattr(
+        backup.subprocess, "run", fake_run
+    )
+
+
+
+@pytest.mark.skipif(
+    os.name != "posix",
+    reason="Requires POSIX umask semantics",
+)
+def test_umask_restored_after_cleanup_failure(
+    app_backup_config,
+    synthetic_dump_commands,
+    monkeypatch,
+):
+    config = app_backup_config
+
+    original_unlink = Path.unlink
+
+    cleanup_attempts = []
+
+    def failed_sync(path):
+        raise OSError("Simulated synchronization failure")
+
+    def fake_unlink(self, *args, **kwargs):
+
+        cleanup_attempts.append(self.name)
+
+        if self.suffix == ".partial":
+            raise PermissionError(
+                "Simulated cleanup failure"
+            )
+
+        return original_unlink(
+            self, *args, **kwargs
+        )
+
+    monkeypatch.setattr(
+        backup, "sync_file", failed_sync
+    )
+
+    monkeypatch.setattr(
+        Path, "unlink", fake_unlink
+    )
+
+    original_umask = os.umask(0o027)
+
+    try:
+        with pytest.raises(
+            PermissionError,
+            match="Simulated cleanup failure",
+        ):
+            backup.create_backup(config)
+
+        observed_umask = os.umask(0o027)
+
+        assert observed_umask == 0o027
+
+        # Checksum cleanup must also have been attempted.
+        assert any(
+            name.endswith(".sha256")
+            for name in cleanup_attempts
+        )
+
+    finally:
+        os.umask(original_umask)
+
+
+@pytest.mark.parametrize("failure_point", [1, 2])
+def test_directory_sync_failure_is_reported(
+    app_backup_config,
+    synthetic_dump_commands,
+    monkeypatch,
+    capsys,
+    failure_point,
+):
+    config = app_backup_config
+
+    sync_calls = 0
+
+    def fake_sync_directory(path):
+        nonlocal sync_calls
+
+        sync_calls += 1
+
+        if sync_calls == failure_point:
+            raise OSError(
+                "Directory synchronization failed"
+            )
+
+    monkeypatch.setattr(
+        backup,
+        "sync_directory",
+        fake_sync_directory,
+    )
+
+    with pytest.raises(
+        OSError,
+        match="Directory synchronization failed",
+    ):
+        backup.create_backup(config)
+
+    assert sync_calls == failure_point
+
+    captured = capsys.readouterr()
+
+    assert "Backup created:" not in captured.out
+
+    archives = list(
+        config.backup_dir.glob("*.dump")
+    )
+
+    manifests = list(
+        config.backup_dir.glob("*.dump.sha256")
+    )
+
+    if failure_point == 1:
+        assert archives == []
+        assert len(manifests) == 1
+
+    else:
+        assert len(archives) == 1
+        assert len(manifests) == 1
+
+        # Integrity is still verifiable.
+        backup.verify_backup_pair(
+            config, archives[0]
+        )
+
+def test_backup_publication_order(
+    app_backup_config,
+    synthetic_dump_commands,
+    monkeypatch,
+):
+    config = app_backup_config
+
+    events = []
+
+    original_sync_file = backup.sync_file
+    original_sync_directory = backup.sync_directory
+
+    def tracked_sync_file(path):
+
+        events.append(
+            ("file", path.suffix)
+        )
+
+        original_sync_file(path)
+
+    def tracked_sync_directory(path):
+
+        archives = list(path.glob("*.dump"))
+        manifests = list(path.glob("*.dump.sha256"))
+
+        events.append(
+            ("directory", len(archives), len(manifests))
+        )
+
+        original_sync_directory(path)
+
+    monkeypatch.setattr(
+        backup, "sync_file", tracked_sync_file
+    )
+
+    monkeypatch.setattr(
+        backup, "sync_directory", tracked_sync_directory
+    )
+
+    result = backup.create_backup(config)
+
+    assert events == [
+        ("file", ".partial"),
+        ("file", ".sha256"),
+        ("directory", 0, 1),
+        ("directory", 1, 1),
+    ]
+
+    backup.verify_backup_pair(config, result)
