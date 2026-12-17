@@ -338,3 +338,172 @@ def test_get_notes_rejects_unavailable_case(
     )
 
     assert response.status_code == 404
+
+
+@pytest.mark.parametrize("method", ["GET", "POST"])
+@pytest.mark.parametrize(
+    "auth_state, expected_status",
+    [
+        ("missing", (401,)),
+        ("invalid", (401, 422)),
+        ("inactive", (403,)),
+    ],
+)
+def test_notes_require_active_authentication(
+    client,
+    new_case,
+    inactive_token,
+    method,
+    auth_state,
+    expected_status,
+):
+    headers = {}
+
+    if auth_state == "invalid":
+        headers["Authorization"] = "Bearer invalid-token"
+
+    elif auth_state == "inactive":
+        headers["Authorization"] = f"Bearer {inactive_token}"
+
+    response = client.open(
+        f"/cases/{new_case.case_id}/notes",
+        method=method,
+        headers=headers,
+        json={
+            "note_title": "Unauthorized note",
+            "note_content": "Test content",
+        },
+    )
+
+    assert response.status_code in expected_status
+
+    assert Note.query.count() == 0
+
+    assert AuditLog.query.filter_by(
+        action="case_note_created"
+    ).count() == 0
+
+
+def test_admin_can_create_and_retrieve_notes(
+    client,
+    new_case,
+    admin_token,
+    admin_user,
+):
+    url = f"/cases/{new_case.case_id}/notes"
+
+    headers = {
+        "Authorization": f"Bearer {admin_token}"
+    }
+
+    response = client.post(
+        url,
+        headers=headers,
+        json={
+            "note_title": "Administrative review",
+            "note_content": "Review completed.",
+        },
+    )
+
+    assert response.status_code == 201
+
+    created_note = response.get_json()
+
+    assert created_note["created_by"] == admin_user.user_id
+
+    response = client.get(url, headers=headers)
+
+    assert response.status_code == 200
+
+    assert response.get_json()["items"] == [created_note]
+
+
+@pytest.mark.parametrize("method", ["GET", "POST"])
+def test_notes_reject_unsupported_roles(
+    client,
+    new_case,
+    staff_token,
+    staff_user,
+    method,
+):
+    staff_user.user_role = "unsupported"
+    db.session.commit()
+
+    response = client.open(
+        f"/cases/{new_case.case_id}/notes",
+        method=method,
+        headers={
+            "Authorization": f"Bearer {staff_token}"
+        },
+        json={
+            "note_title": "Test note",
+            "note_content": "Test content",
+        },
+    )
+
+    assert response.status_code == 403
+
+    assert Note.query.count() == 0
+
+
+@pytest.mark.parametrize(
+    "case_state",
+    ["missing", "deleted"],
+)
+def test_create_note_rejects_unavailable_case(
+    client,
+    new_case,
+    staff_token,
+    case_state,
+):
+    if case_state == "deleted":
+        new_case.is_deleted = True
+        db.session.commit()
+
+        case_id = new_case.case_id
+
+    else:
+        case_id = new_case.case_id + 10000
+
+    response = client.post(
+        f"/cases/{case_id}/notes",
+        headers={
+            "Authorization": f"Bearer {staff_token}"
+        },
+        json={
+            "note_title": "Test note",
+            "note_content": "Test content",
+        },
+    )
+
+    assert response.status_code == 404
+
+    assert Note.query.count() == 0
+
+    assert AuditLog.query.filter_by(
+        action="case_note_created"
+    ).count() == 0
+
+def test_create_note_accepts_maximum_field_lengths(
+    client,
+    new_case,
+    staff_token,
+):
+    response = client.post(
+        f"/cases/{new_case.case_id}/notes",
+        headers={
+            "Authorization": f"Bearer {staff_token}"
+        },
+        json={
+            "note_title": "  " + "x" * 120 + "  ",
+            "note_content": "  " + "y" * 500 + "  ",
+        },
+    )
+
+    assert response.status_code == 201
+
+    data = response.get_json()
+
+    assert data["note_title"] == "x" * 120
+    assert data["note_content"] == "y" * 500
+    assert data["created_at"].endswith("Z")

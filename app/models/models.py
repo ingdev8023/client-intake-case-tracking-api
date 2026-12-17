@@ -156,7 +156,7 @@ class Note(db.Model):
     note_id = db.Column(db.Integer, primary_key =True, autoincrement=True,)
     note_title = db.Column(db.String(120), unique=False, nullable=False,)
     note_content = db.Column(db.String(500),unique=False, nullable=False,)
-    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc).replace(
+    created_at = db.Column(db.DateTime,nullable=False, default=lambda: datetime.now(timezone.utc).replace(
             tzinfo=None
         ),)      
     
