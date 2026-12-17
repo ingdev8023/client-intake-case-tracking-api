@@ -2,9 +2,9 @@ import pytest
 
 from sqlalchemy.exc import SQLAlchemyError
 from app.extensions.extensions import db
-from app.models.models import Note, AuditLog
+from app.models.models import Note, AuditLog, Case
 from app.services import notes
-
+from datetime import datetime
 
 def test_staff_can_create_case_note(
     client,
@@ -172,3 +172,169 @@ def test_note_creation_rolls_back_on_audit_failure(
         action="case_note_created"
     ).count() == 0
 
+
+def test_get_notes_filters_orders_and_paginates(
+    client,
+    new_case,
+    staff_token,
+    staff_user,
+):
+    other_case = Case(
+        case_type="VAWA",
+        case_status="open",
+        case_stage="intake",
+        client_id=new_case.client_id,
+    )
+
+    db.session.add(other_case)
+    db.session.flush()
+
+    older_time = datetime(2026, 12, 16, 10, 0)
+    newer_time = datetime(2026, 12, 17, 10, 0)
+
+    first = Note(
+        note_title="First recent note",
+        note_content="Test content",
+        case_id=new_case.case_id,
+        created_by=staff_user.user_id,
+        created_at=newer_time,
+    )
+
+    second = Note(
+        note_title="Second recent note",
+        note_content="Test content",
+        case_id=new_case.case_id,
+        created_by=staff_user.user_id,
+        created_at=newer_time,
+    )
+
+    older = Note(
+        note_title="Older note",
+        note_content="Test content",
+        case_id=new_case.case_id,
+        created_by=staff_user.user_id,
+        created_at=older_time,
+    )
+
+    unrelated = Note(
+        note_title="Different case note",
+        note_content="Test content",
+        case_id=other_case.case_id,
+        created_by=staff_user.user_id,
+        created_at=newer_time,
+    )
+
+    db.session.add_all([
+        first,
+        second,
+        older,
+        unrelated,
+    ])
+
+    db.session.commit()
+
+    url = f"/cases/{new_case.case_id}/notes"
+
+    headers = {
+        "Authorization": f"Bearer {staff_token}"
+    }
+
+    response = client.get(
+        url,
+        headers=headers,
+        query_string={"page": 1, "limit": 2},
+    )
+
+    assert response.status_code == 200
+
+    data = response.get_json()
+
+    assert [
+        item["note_id"]
+        for item in data["items"]
+    ] == [second.note_id, first.note_id]
+
+    assert data["pagination"] == {
+        "page": 1,
+        "limit": 2,
+        "total_items": 3,
+        "total_pages": 2,
+    }
+
+    response = client.get(
+        url,
+        headers=headers,
+        query_string={"page": 2, "limit": 2},
+    )
+
+    assert response.status_code == 200
+
+    assert [
+        item["note_id"]
+        for item in response.get_json()["items"]
+    ] == [older.note_id]
+
+    response = client.get(
+        url,
+        headers=headers,
+        query_string={"page": 3, "limit": 2},
+    )
+
+    assert response.status_code == 200
+    assert response.get_json()["items"] == []
+
+@pytest.mark.parametrize(
+    "query_string",
+    [
+        {"page": 0},
+        {"page": -1},
+        {"page": "abc"},
+        {"limit": 0},
+        {"limit": 101},
+        {"limit": "1.5"},
+    ],
+)
+def test_get_notes_rejects_invalid_pagination(
+    client,
+    new_case,
+    staff_token,
+    query_string,
+):
+    response = client.get(
+        f"/cases/{new_case.case_id}/notes",
+        headers={
+            "Authorization": f"Bearer {staff_token}"
+        },
+        query_string=query_string,
+    )
+
+    assert response.status_code == 400
+
+
+@pytest.mark.parametrize(
+    "case_state",
+    ["missing", "deleted"],
+)
+def test_get_notes_rejects_unavailable_case(
+    client,
+    new_case,
+    staff_token,
+    case_state,
+):
+    if case_state == "deleted":
+        new_case.is_deleted = True
+        db.session.commit()
+
+        case_id = new_case.case_id
+
+    else:
+        case_id = new_case.case_id + 10000
+
+    response = client.get(
+        f"/cases/{case_id}/notes",
+        headers={
+            "Authorization": f"Bearer {staff_token}"
+        },
+    )
+
+    assert response.status_code == 404

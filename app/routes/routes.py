@@ -6,7 +6,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.models.models import User
 from app.services.clients import add_client, get_clients, get_client, update_client
 from app.services.users import add_user, get_users, get_user,deactivate_user, activate_user, login, get_current_user
-from app.services.notes import add_note
+from app.services.notes import add_note,get_notes
 from app.services.audit_log import get_logs
 from app.services.cases import add_case, get_cases, get_case,delete_case, edit_case_stage,edit_case_status, edit_case_type, edit_case_users, edit_case_client
 from app.extensions.extensions import db, bcrypt, jwt_required, JWTManager,get_jwt_identity
@@ -197,4 +197,20 @@ def create_case_note(case_id):
         case_id,
         note_data,
         current_user_id,
+    )
+
+@routes_blueprint.route(
+    "/cases/<int:case_id>/notes",
+    methods=["GET"],
+)
+@active_jwt_required
+def retrieve_case_notes(case_id):
+
+    current_user_id = int(get_jwt_identity())
+
+    return get_notes(
+        case_id,
+        current_user_id,
+        page=request.args.get("page", "1"),
+        limit=request.args.get("limit", "10"),
     )
