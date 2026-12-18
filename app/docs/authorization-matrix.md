@@ -46,6 +46,8 @@ Protected routes use `active_jwt_required`, which wraps `@jwt_required()` and re
 | `GET` | `/users/<user_id>` | Admin-only | `active_jwt_required`; `get_user()` checks `user_role == "admin"` | Staff receives `403`. |
 | `PATCH` | `/users/<user_id>/activate` | Admin-only | `active_jwt_required`; `activate_user()` checks `user_role == "admin"` | User activation remains admin-only. |
 | `PATCH` | `/users/<user_id>/deactivate` | Admin-only | `active_jwt_required`; `deactivate_user()` checks `user_role == "admin"` | User deactivation remains admin-only. Current admin cannot deactivate their own account. |
+| `GET` | `/cases/<int:case_id>/notes` | Authenticated | `active_jwt_required` | Staff and admin can list notes of a case |
+| `POST` | `/cases/<int:case_id>/notes` | Authenticated | `active_jwt_required` | Staff and admin can create notes for a case. |
 
 ---
 

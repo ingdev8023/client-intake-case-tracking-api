@@ -144,22 +144,39 @@ class Client(db.Model):
 class Note(db.Model):
     __tablename__ = 'notes'
 
-    note_id = db.Column(db.Integer, primary_key =True, autoincrement=True)
-    note_title = db.Column(db.String(120), unique=False, nullable=False)
-    note_content = db.Column(db.String(500),unique=False, nullable=False)
-    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
-       
+    __table_args__ = (
+        db.Index(
+            "ix_notes_case_created_id",
+            "case_id",
+            "created_at",
+            "note_id",
+        ),
+    )
+
+    note_id = db.Column(db.Integer, primary_key =True, autoincrement=True,)
+    note_title = db.Column(db.String(120), unique=False, nullable=False,)
+    note_content = db.Column(db.String(500),unique=False, nullable=False,)
+    created_at = db.Column(db.DateTime,nullable=False, default=lambda: datetime.now(timezone.utc).replace(
+            tzinfo=None
+        ),)      
     
     
-    case_id = db.Column(db.Integer, db.ForeignKey('cases.case_id'))
-    created_by = db.Column(db.Integer, db.ForeignKey('user.user_id'))
+    case_id = db.Column(db.Integer, db.ForeignKey('cases.case_id'), nullable= False,)
+    created_by = db.Column(db.Integer, db.ForeignKey('user.user_id'), nullable=False,)
 
     def serialize(self):
+
+        timestamp = self.created_at.replace(
+            tzinfo=timezone.utc
+        )
+
         return {
             "note_id": self.note_id,
             "note_title": self.note_title,
             "note_content": self.note_content,
-            "created_at": str(self.created_at),
+            "created_at": timestamp.isoformat().replace(
+                "+00:00", "Z"
+            ),
             "case_id": self.case_id,
             "created_by": self.created_by
 
