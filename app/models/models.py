@@ -186,19 +186,51 @@ class Note(db.Model):
 class Task(db.Model):
     __tablename__ = 'tasks'
 
-    task_id = db.Column(db.Integer, primary_key =True, autoincrement=True)
-    task_title= db.Column(db.String(120), unique=False, nullable=False)
-    task_description = db.Column(db.String(500), unique=False, nullable=False)
-    task_priority = db.Column(db.String(120), unique=False, nullable=False)
-    task_status = db.Column(db.String(120), unique=False, nullable=False)
-    due_date = db.Column(db.Date)
-    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
-    updated_at = db.Column(
-        db.DateTime,
-        default=lambda: datetime.now(timezone.utc),
-        onupdate=lambda: datetime.now(timezone.utc)
+    __table_args__ = (
+        db.CheckConstraint(
+            "task_priority IN ('low', 'normal', 'high')",
+            name="ck_tasks_priority",
+        ),
+        db.CheckConstraint(
+            "task_status IN "
+            "('pending', 'in_progress', 'completed', 'cancelled')",
+            name="ck_tasks_status",
+        ),
+        db.Index(
+            "ix_tasks_case_created_id",
+            "case_id",
+            "created_at",
+            "task_id",
+        ),
+        db.Index(
+            "ix_tasks_assignee_created_id",
+            "assigned_to",
+            "created_at",
+            "task_id",
+        ),
     )
+
+    task_id = db.Column(db.Integer, primary_key =True, autoincrement=True,)
+    task_title= db.Column(db.String(120), unique=False, nullable=False,)
+    task_description = db.Column(db.String(500), nullable=False,)
+    task_priority = db.Column(db.String(120), nullable=False,)
+    task_status = db.Column(db.String(120), nullable=False,)
+
+    due_date = db.Column(db.Date,nullable=True)
+
+    created_at = db.Column(db.DateTime,nullable=False, default=lambda: datetime.now(timezone.utc).replace(
+            tzinfo=None),)
     
+    updated_at = db.Column(db.DateTime,
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc).replace(
+            tzinfo=None
+        ),
+        onupdate=lambda: datetime.now(timezone.utc).replace(
+            tzinfo=None
+        ),
+    )
+
     assigned_to = db.Column(db.Integer, db.ForeignKey("user.user_id"), nullable=False)
     case_id = db.Column(db.Integer, db.ForeignKey('cases.case_id'), nullable= False)
     created_by = db.Column(db.Integer, db.ForeignKey('user.user_id'), nullable= False)
@@ -210,9 +242,17 @@ class Task(db.Model):
             "task_description": self.task_description,
             "task_priority": self.task_priority,
             "task_status": self.task_status,
-            "due_date": str(self.due_date),
-            "created_at": str(self.created_at),
-            "updated_at": str(self.updated_at),
+            "due_date": (
+                self.due_date.isoformat()
+                if self.due_date is not None
+                else None
+            ),
+            "created_at": self.created_at.replace(
+                tzinfo=timezone.utc
+            ).isoformat().replace("+00:00", "Z"),
+            "updated_at": self.updated_at.replace(
+                tzinfo=timezone.utc
+            ).isoformat().replace("+00:00", "Z"),
             "assigned_to": self.assigned_to,
             "case_id": self.case_id,
             "created_by": self.created_by

@@ -18,6 +18,9 @@ AUDIT_ACTIONS = {
     "CASE_SOFT_DELETED": "case_soft_deleted",
     "CASE_ASSIGNED_USERS_CHANGED": "case_assigned_users_changed",
     "CASE_NOTE_CREATED": "case_note_created",
+    "CASE_TASK_CREATED": "case_task_created",
+    "CASE_TASK_STATUS_CHANGED": "case_task_status_changed",
+    "CASE_TASK_REASSIGNED": "case_task_reassigned",
 }
 
 ALLOWED_CASE_TYPES = ["VAWA","CP","AOS","FOIA"]
@@ -31,3 +34,19 @@ USER_ROLES = {
 
 letters = string.ascii_letters
 chars = ["!","@","#","$","%","^","&","*","(","|",")",".","="]
+
+TASK_PRIORITIES = ("low", "normal", "high")
+
+TASK_STATUSES = (
+    "pending",
+    "in_progress",
+    "completed",
+    "cancelled",
+)
+
+ALLOWED_TASK_TRANSITIONS = {
+    "pending": {"in_progress", "cancelled"},
+    "in_progress": {"pending", "completed", "cancelled"},
+    "completed": set(),
+    "cancelled": set(),
+}
