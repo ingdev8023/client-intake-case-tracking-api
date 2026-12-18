@@ -1269,6 +1269,89 @@ Status: `403 Forbidden`
 }
 ```
 
+
+# Operational Tasks
+
+All task endpoints require an active authenticated user.
+
+## Endpoints
+
+| Method | Endpoint | Success |
+|---|---|---|
+| POST | /cases/{case_id}/tasks | 201 |
+| GET | /cases/{case_id}/tasks | 200 |
+| GET | /tasks | 200 |
+| PATCH | /cases/{case_id}/tasks/{task_id}/status | 200 |
+| PATCH | /cases/{case_id}/tasks/{task_id}/assignment | 200 |
+
+## Create Task
+
+Required fields:
+
+- task_title: 1–120 characters
+- task_description: 1–500 characters
+- task_priority: low, normal, high
+- assigned_to: eligible user ID
+
+Optional fields:
+
+- due_date: YYYY-MM-DD or null
+
+The server controls the task ID, creator, case association,
+initial pending status and timestamps.
+
+## Task Lifecycle
+
+- pending -> in_progress
+- in_progress -> pending
+- in_progress -> completed
+- pending/in_progress -> cancelled (admin only)
+
+Completed and cancelled are terminal states.
+
+Authorized requests that repeat the current status return
+200 without changing timestamps or creating audit events.
+
+## Reassignment
+
+Only administrators can reassign nonterminal tasks.
+Reassignment preserves original authorship and task status.
+
+## Filtering and Pagination
+
+Supported filters:
+
+- status
+- priority
+- assigned_to (work queue only)
+- page (default: 1)
+- limit (default: 10, maximum: 100)
+
+Staff work queues are restricted to the authenticated user.
+
+Results are ordered by created_at DESC, task_id DESC.
+
+Tasks belonging to soft-deleted cases are excluded.
+
+## Error Responses
+
+- 400: Invalid input or ineligible assignee
+- 401/422: Missing or invalid authentication
+- 403: Forbidden operation
+- 404: Resource not found
+- 409: Invalid lifecycle transition or terminal-task conflict
+- 500: Database operation failed
+
+## Audit Events
+
+- case_task_created
+- case_task_status_changed
+- case_task_reassigned
+
+Successful mutations and their audit events are committed
+atomically.
+
+
 ---
 
 # Notes for Frontend Integration

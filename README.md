@@ -183,6 +183,23 @@ Current audit log behavior:
 
 ---
 
+### Notes and Operational Tasks
+
+- Case-linked note history
+- Paginated task history
+- Personal and administrative work queues
+- Task priorities and optional deadlines
+- Task lifecycle and transition validation
+- Administrator-controlled task reassignment
+- Object-level authorization
+- Transactional audit history
+- PostgreSQL constraints and composite indexes
+- Validated concurrent task reassignment
+
+Backend implementation completed and validated in an
+isolated PostgreSQL environment. Deployment is tracked
+separately under Release 1 — Core Operations.
+
 ---
 
 ## Project Structure

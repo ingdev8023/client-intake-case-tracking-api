@@ -46,9 +46,13 @@ Protected routes use `active_jwt_required`, which wraps `@jwt_required()` and re
 | `GET` | `/users/<user_id>` | Admin-only | `active_jwt_required`; `get_user()` checks `user_role == "admin"` | Staff receives `403`. |
 | `PATCH` | `/users/<user_id>/activate` | Admin-only | `active_jwt_required`; `activate_user()` checks `user_role == "admin"` | User activation remains admin-only. |
 | `PATCH` | `/users/<user_id>/deactivate` | Admin-only | `active_jwt_required`; `deactivate_user()` checks `user_role == "admin"` | User deactivation remains admin-only. Current admin cannot deactivate their own account. |
-| `GET` | `/cases/<int:case_id>/notes` | Authenticated | `active_jwt_required` | Staff and admin can list notes of a case |
-| `POST` | `/cases/<int:case_id>/notes` | Authenticated | `active_jwt_required` | Staff and admin can create notes for a case. |
-
+| `GET` | `/cases/<int:case_id>/notes` | Authenticated | `active_jwt_required` | Staff and admin can list tasks of a case |
+| `POST` | `/cases/<int:case_id>/notes` | Authenticated | `active_jwt_required` | Staff and admin can create tasks for a case. |
+| `GET` | `/cases/<int:case_id>/tasks` | Authenticated | `active_jwt_required` | Staff and admin can list notes of a case |
+| `POST` | `/cases/<int:case_id>/tasks` | Authenticated | `active_jwt_required` | Staff and admin can create notes for a case. |
+| `GET` | `/tasks` | Authenticated | `active_jwt_required` | Staff receives `403`. | Admin: all tasks. Staff: own tasks.|
+| `PATCH` | `/cases/<int:case_id>/tasks/<int:task_id>/status` | Authenticated | `active_jwt_required` | Admin or current assignee can Change status; cancellation admin-only |
+| `PATCH` | `/cases/<int:case_id>/tasks/<int:task_id>/assignment` | Authenticated | `active_jwt_required` | Admin or current assignee can assign a task|
 ---
 
 ## Public Endpoint Decisions
@@ -264,6 +268,24 @@ Acceptance criteria:
 * Tests cover revoked token rejection if implemented.
 
 ---
+
+### Task ownership and concurrent authorization
+
+Task creation and modification require an active authenticated
+user with a supported role.
+
+Staff users cannot assign tasks to other users or modify tasks
+assigned to another employee.
+
+Task mutations acquire the parent case lock before the task
+lock. Ownership and lifecycle rules are evaluated against
+the refreshed locked task.
+
+Concurrent reassignment and status modification were validated
+against PostgreSQL using independent database sessions.
+
+The current authorization model remains a single-team model.
+Case task history is not restricted by case assignment.
 
 ## Test Command
 
