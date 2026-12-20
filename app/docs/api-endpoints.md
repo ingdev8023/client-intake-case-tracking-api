@@ -1268,8 +1268,6 @@ Status: `403 Forbidden`
   "error": "User not authorized"
 }
 ```
-
-
 # Operational Tasks
 
 All task endpoints require an active authenticated user.
