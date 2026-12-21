@@ -1,8 +1,9 @@
 from flask import Flask
 from datetime import datetime, date, timezone
 from sqlalchemy import ForeignKey, String, Integer
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import relationship, deferred
 from app.extensions.extensions import db
+from app.config.constants import MAX_DOCUMENT_SIZE
 
 users_cases = db.Table('users_cases',
     db.Column('user_id', db.Integer, db.ForeignKey('user.user_id')),
@@ -63,7 +64,10 @@ class Case(db.Model):
 )
     tasks = db.relationship('Task', backref='Case')
     notes = db.relationship('Note', backref='Case')
-    #auditlog = db.relationship('AuditLog', backref='Case')
+    documents = db.relationship(
+    "Document",
+    backref="Case",
+)
 
     def serialize(self):
         return {
@@ -259,6 +263,91 @@ class Task(db.Model):
 
         }
 
+
+class Document(db.Model):
+
+    __tablename__ = "documents"
+
+    __table_args__ = (
+        db.CheckConstraint(
+            f"size_bytes BETWEEN 1 AND {MAX_DOCUMENT_SIZE}",
+            name="ck_documents_size",
+        ),
+        db.Index(
+            "ix_documents_case_created_id",
+            "case_id",
+            "created_at",
+            "document_id",
+        ),
+    )
+
+    document_id = db.Column(
+        db.Integer,
+        primary_key=True,
+        autoincrement=True,
+    )
+
+    case_id = db.Column(
+        db.Integer,
+        db.ForeignKey("cases.case_id"),
+        nullable=False,
+    )
+
+    uploaded_by = db.Column(
+        db.Integer,
+        db.ForeignKey("user.user_id"),
+        nullable=False,
+    )
+
+    original_filename = db.Column(
+        db.String(255),
+        nullable=False,
+    )
+
+    content_type = db.Column(
+        db.String(120),
+        nullable=False,
+    )
+
+    size_bytes = db.Column(
+        db.Integer,
+        nullable=False,
+    )
+
+    sha256 = db.Column(
+        db.String(64),
+        nullable=False,
+    )
+
+    content = deferred(
+        db.Column(
+            db.LargeBinary,
+            nullable=False,
+        )
+    )
+
+    created_at = db.Column(
+        db.DateTime,
+        nullable=False,
+        default=lambda: datetime.now(
+            timezone.utc
+        ).replace(tzinfo=None),
+    )
+
+    def serialize(self):
+
+        return {
+            "document_id": self.document_id,
+            "case_id": self.case_id,
+            "uploaded_by": self.uploaded_by,
+            "original_filename": self.original_filename,
+            "content_type": self.content_type,
+            "size_bytes": self.size_bytes,
+            "sha256": self.sha256,
+            "created_at": self.created_at.replace(
+                tzinfo=timezone.utc
+            ).isoformat().replace("+00:00", "Z"),
+        }
 
     
     

@@ -21,6 +21,7 @@ AUDIT_ACTIONS = {
     "CASE_TASK_CREATED": "case_task_created",
     "CASE_TASK_STATUS_CHANGED": "case_task_status_changed",
     "CASE_TASK_REASSIGNED": "case_task_reassigned",
+    "CASE_DOCUMENT_UPLOADED": "case_document_uploaded",
 }
 
 ALLOWED_CASE_TYPES = ["VAWA","CP","AOS","FOIA"]
@@ -49,4 +50,21 @@ ALLOWED_TASK_TRANSITIONS = {
     "in_progress": {"pending", "completed", "cancelled"},
     "completed": set(),
     "cancelled": set(),
+}
+
+MAX_DOCUMENT_SIZE = 5 * 1024 * 1024
+
+MAX_DOCUMENT_REQUEST_SIZE = 6 * 1024 * 1024
+
+ALLOWED_DOCUMENT_TYPES = {
+    ".pdf": "application/pdf",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+}
+
+DOCUMENT_SIGNATURES = {
+    "application/pdf": b"%PDF-",
+    "image/jpeg": b"\xff\xd8\xff",
+    "image/png": b"\x89PNG\r\n\x1a\n",
 }
