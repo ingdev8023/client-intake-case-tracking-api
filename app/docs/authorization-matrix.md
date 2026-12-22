@@ -53,6 +53,10 @@ Protected routes use `active_jwt_required`, which wraps `@jwt_required()` and re
 | `GET` | `/tasks` | Authenticated | `active_jwt_required` | Staff receives `403`. | Admin: all tasks. Staff: own tasks.|
 | `PATCH` | `/cases/<int:case_id>/tasks/<int:task_id>/status` | Authenticated | `active_jwt_required` | Admin or current assignee can Change status; cancellation admin-only |
 | `PATCH` | `/cases/<int:case_id>/tasks/<int:task_id>/assignment` | Authenticated | `active_jwt_required` | Admin or current assignee can assign a task|
+| `POST` | /cases/{case_id}/documents | Authenticated | `active_jwt_required` | Staff and admin can Upload a document |
+| `GET` | /cases/{case_id}/documents | Authenticated | `active_jwt_required` | Staff and admin can Retrieve paginated metadata |
+| `GET` | /cases/{case_id}/documents/{document_id}/download | Authenticated | `active_jwt_required` | Staff and admin can Download document content |
+
 ---
 
 ## Public Endpoint Decisions

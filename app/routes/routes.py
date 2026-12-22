@@ -11,6 +11,21 @@ from app.services.audit_log import get_logs
 from app.services.tasks import add_task, get_tasks, update_task_status, reassign_task
 from app.services.cases import add_case, get_cases, get_case,delete_case, edit_case_stage,edit_case_status, edit_case_type, edit_case_users, edit_case_client
 from app.extensions.extensions import db, bcrypt, jwt_required, JWTManager,get_jwt_identity
+from app.services.documents import (
+    add_document,
+    get_documents,
+    get_document_for_download,
+)
+from io import BytesIO
+from flask import send_file
+
+from app.config.constants import MAX_DOCUMENT_REQUEST_SIZE
+
+from werkzeug.exceptions import (
+    BadRequest,
+    RequestEntityTooLarge,
+    UnsupportedMediaType,
+)
 
 routes_blueprint = Blueprint("routes", __name__)
 
@@ -293,3 +308,96 @@ def change_task_assignment(case_id, task_id):
         request.get_json(silent=True),
         int(get_jwt_identity()),
     )
+
+
+@routes_blueprint.route(
+    "/cases/<int:case_id>/documents",
+    methods=["POST"],
+)
+@active_jwt_required
+def upload_case_document(case_id):
+
+    request.max_content_length = MAX_DOCUMENT_REQUEST_SIZE
+
+    if request.mimetype != "multipart/form-data":
+        return {
+            "error": "multipart/form-data is required"
+        }, 415
+
+    try:
+
+        files = request.files.getlist("file")
+
+        if (
+            len(files) != 1
+            or set(request.files.keys()) != {"file"}
+            or request.form
+        ):
+            return {
+                "error": "Exactly one document file is required"
+            }, 400
+
+        return add_document(
+            case_id,
+            files[0],
+            int(get_jwt_identity()),
+        )
+
+    except RequestEntityTooLarge as exc:
+        return {"error": exc.description}, 413
+
+    except UnsupportedMediaType as exc:
+        return {"error": exc.description}, 415
+
+    except BadRequest:
+        return {"error": "Invalid multipart request"}, 400
+
+@routes_blueprint.route(
+    "/cases/<int:case_id>/documents",
+    methods=["GET"],
+)
+@active_jwt_required
+def retrieve_case_documents(case_id):
+
+    return get_documents(
+        case_id,
+        int(get_jwt_identity()),
+        page=request.args.get("page", "1"),
+        limit=request.args.get("limit", "10"),
+    )
+
+@routes_blueprint.route(
+    "/cases/<int:case_id>/documents/"
+    "<int:document_id>/download",
+    methods=["GET"],
+)
+@active_jwt_required
+def download_case_document(case_id, document_id):
+
+    result, status = get_document_for_download(
+        case_id,
+        document_id,
+        int(get_jwt_identity()),
+    )
+
+    if status != 200:
+        return result, status
+
+    response = send_file(
+        BytesIO(result["content"]),
+        mimetype=result["content_type"],
+        as_attachment=True,
+        download_name=result["filename"],
+        conditional=False,
+        etag=False,
+        max_age=0,
+    )
+
+    response.cache_control.no_store = True
+    response.cache_control.private = True
+
+    response.headers[
+        "X-Content-Type-Options"
+    ] = "nosniff"
+
+    return response
