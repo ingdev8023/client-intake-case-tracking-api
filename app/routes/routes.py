@@ -104,7 +104,7 @@ def cases():
         case_data = request.get_json()
         if not case_data:
             return {"error": "Invalid JSON"}, 400
-        return add_case(case_data)
+        return add_case(case_data,int(get_jwt_identity()),)
     
     return get_cases(request.args.to_dict())
 
