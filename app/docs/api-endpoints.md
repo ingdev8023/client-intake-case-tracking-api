@@ -1387,3 +1387,25 @@ This API documentation reflects the current backend implementation and is intend
 * Future automated testing
 * Portfolio review
 * Developer onboarding
+
+
+## Documents endpoints
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| POST | /cases/{case_id}/documents | Upload a document |
+| GET | /cases/{case_id}/documents | Retrieve paginated metadata |
+| GET | /cases/{case_id}/documents/{document_id}/download | Download document content |
+
+All documents endpoints require an active authenticated user.
+
+## Audit Events
+
+- CASE_DOCUMENT_UPLOADED
+
+## Error Responses
+
+- 400: Invalid input or ineligible assignee
+- 403: Forbidden operation
+- 404: Resource not found
+- 500: Database operation failed
