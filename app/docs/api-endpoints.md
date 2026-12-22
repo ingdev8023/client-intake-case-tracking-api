@@ -1409,3 +1409,11 @@ All documents endpoints require an active authenticated user.
 - 403: Forbidden operation
 - 404: Resource not found
 - 500: Database operation failed
+
+# Notifications
+
+## Notifications endpoint
+
+ GET | `/notifications` | Paginated notification inbox. |
+| GET | `/notifications/unread-count` | Retrieve unread notification count. |
+| PATCH | `/notifications/{notification_id}/read` | Mark an owned notification as read. |

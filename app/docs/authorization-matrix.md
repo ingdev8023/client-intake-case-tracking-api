@@ -56,6 +56,9 @@ Protected routes use `active_jwt_required`, which wraps `@jwt_required()` and re
 | `POST` | /cases/{case_id}/documents | Authenticated | `active_jwt_required` | Staff and admin can Upload a document |
 | `GET` | /cases/{case_id}/documents | Authenticated | `active_jwt_required` | Staff and admin can Retrieve paginated metadata |
 | `GET` | /cases/{case_id}/documents/{document_id}/download | Authenticated | `active_jwt_required` | Staff and admin can Download document content |
+| `GET` | `/notifications` | Authenticated | `active_jwt_required` | Staff and admin Paginated notification inbox. |
+| `GET` | `/notifications/unread-count` | Authenticated | `active_jwt_required` | Staff and admin Retrieve unread notification count. |
+| `PATCH` | `/notifications/{notification_id}/read` | Authenticated | `active_jwt_required` | Mark an owned notification as read. 
 
 ---
 
