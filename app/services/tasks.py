@@ -16,7 +16,7 @@ from app.config.constants import (
     USER_ROLES,
 )
 from app.services.audit_log import add_log
-
+from app.services.notifications import create_notification
 
 def get_locked_task(case_id, task_id):
     """Lock the parent case before locking its task."""
@@ -226,6 +226,14 @@ def add_task(case_id, task_data, user_id):
             "old_value": None,
             "new_value": str(task.task_id),
         })
+
+        create_notification(
+            recipient_id=task.assigned_to,
+            actor_id=actor.user_id,
+            event_type="task_assigned",
+            case_id=task.case_id,
+            task_id=task.task_id,
+        )
 
         result = task.serialize()
 
@@ -536,6 +544,13 @@ def reassign_task(case_id, task_id, task_data, user_id):
             ),
         })
 
+        create_notification(
+            recipient_id=assigned_to,
+            actor_id=actor.user_id,
+            event_type="task_reassigned",
+            case_id=task.case_id,
+            task_id=task.task_id,
+        )
         result = task.serialize()
 
         db.session.commit()

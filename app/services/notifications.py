@@ -144,3 +144,28 @@ def mark_notification_read(notification_id, user_id):
     except Exception:
         db.session.rollback()
         raise
+
+def create_notification(
+    *,
+    recipient_id,
+    actor_id,
+    event_type,
+    case_id,
+    task_id=None,
+):
+    """Stage a notification in the caller's transaction."""
+
+    if recipient_id == actor_id:
+        return None
+
+    notification = Notification(
+        recipient_id=recipient_id,
+        actor_id=actor_id,
+        event_type=event_type,
+        case_id=case_id,
+        task_id=task_id,
+    )
+
+    db.session.add(notification)
+
+    return notification
