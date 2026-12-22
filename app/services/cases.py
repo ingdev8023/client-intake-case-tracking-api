@@ -2,6 +2,8 @@ from app.models.models import Case, Client, User
 from app.extensions.extensions import db
 from app.config.constants import ALLOWED_STAGE_TRANSITIONS, AUDIT_ACTIONS, ALLOWED_CASE_TYPES, CASE_USERS_ACTIONS, USER_ROLES
 from app.services.audit_log import add_log
+from app.services.notifications import create_notification
+from sqlalchemy.exc import SQLAlchemyError
 from app.extensions.extensions import db, bcrypt, jwt_required, JWTManager,get_jwt_identity
 from flask import jsonify
 from sqlalchemy.exc import IntegrityError
@@ -10,50 +12,90 @@ from sqlalchemy.orm import selectinload
 from datetime import datetime, date, timezone
 from math import ceil
 
-def add_case(case_data):
+
+def add_case(case_data, user_id):
+
     required_fields = [
-    "case_type",
-    "case_status",
-    "case_stage",
-    "client_id",
-    "assigned_user_ids"
+        "case_type",
+        "case_status",
+        "case_stage",
+        "client_id",
+        "assigned_user_ids",
     ]
 
     for field in required_fields:
         if not case_data.get(field):
             return {"error": f"{field} is required"}, 400
-    
-    client = db.session.get(Client, case_data["client_id"])
-
-    if client is None:
-        return jsonify({"error": "Client does not exist"}), 404
-    
-           
-    users = User.query.filter(User.user_id.in_(case_data["assigned_user_ids"]), User.is_active.is_(True)).all()
-
-    if len(users) != len(case_data["assigned_user_ids"]):
-        return {"error": "One or more users do not exist or are inactive"}, 404
 
     try:
+        acting_user = db.session.get(User, user_id)
+
+        if acting_user is None:
+            return {"error": "User not found"}, 404
+
+        if not acting_user.is_active:
+            return {"error": "User not active"}, 403
+
+        client = db.session.get(
+            Client,
+            case_data["client_id"],
+        )
+
+        if client is None:
+            return {"error": "Client does not exist"}, 404
+
+        users = User.query.filter(
+            User.user_id.in_(
+                case_data["assigned_user_ids"]
+            ),
+            User.is_active.is_(True),
+        ).all()
+
+        if len(users) != len(
+            case_data["assigned_user_ids"]
+        ):
+            return {
+                "error": "One or more users do not exist or are inactive"
+            }, 404
+
         case_to_add = Case(
-        case_type = case_data.get("case_type"),
-        case_status= case_data.get("case_status"),
-        case_stage= case_data.get("case_stage"),
-        client_id= case_data.get("client_id")
+            case_type=case_data.get("case_type"),
+            case_status=case_data.get("case_status"),
+            case_stage=case_data.get("case_stage"),
+            client_id=case_data.get("client_id"),
         )
 
         case_to_add.assigned_users.extend(users)
+
         db.session.add(case_to_add)
-         
+        db.session.flush()
+
+        for assigned_user in users:
+
+            create_notification(
+                recipient_id=assigned_user.user_id,
+                actor_id=acting_user.user_id,
+                event_type="case_assigned",
+                case_id=case_to_add.case_id,
+            )
+
+        result = case_to_add.serialize()
+
         db.session.commit()
-        
-        return case_to_add.serialize(), 201
-    
-    except IntegrityError:
+
+        return result, 201
+
+    except SQLAlchemyError:
 
         db.session.rollback()
 
         return {"error": "Database error"}, 500
+
+    except Exception:
+
+        db.session.rollback()
+        raise
+
 
 def get_cases(filters=None): 
     filters = filters or {}
@@ -350,6 +392,7 @@ def edit_case_type(new_type, case_id, user_id):
         db.session.rollback()
         return {"error": "Database error"}, 500
 
+"""
 def edit_case_users(case_data, case_id, user_id):
     case = db.session.get(Case, case_id)
     acting_user = db.session.get(User, user_id)
@@ -412,6 +455,145 @@ def edit_case_users(case_data, case_id, user_id):
     except IntegrityError:
         db.session.rollback()
         return {"error": "Database error"}, 500
+"""
+def edit_case_users(case_data, case_id, user_id):
+
+    action = case_data.get("action")
+    user_assigned_ids = case_data.get("user_assigned_ids")
+
+    if not 1 <= case_id <= 2_147_483_647:
+        return {"error": "Case not found"}, 404
+
+    if not action:
+        return {
+            "error": "No action to perform with the users"
+        }, 400
+
+    if action not in CASE_USERS_ACTIONS:
+        return {
+            "error": "Invalid action. Use 'add' or 'delete'"
+        }, 400
+
+    if not user_assigned_ids:
+        return {"error": "No users to update"}, 400
+
+    if not isinstance(user_assigned_ids, list):
+        return {
+            "error": "assigned_user_ids must be a list"
+        }, 400
+
+    try:
+
+        acting_user = db.session.get(User, user_id)
+
+        if acting_user is None:
+            return {"error": "User not found"}, 404
+
+        if not acting_user.is_active:
+            return {"error": "User not active"}, 403
+
+        users = User.query.filter(
+            User.user_id.in_(user_assigned_ids),
+            User.is_active.is_(True),
+        ).all()
+
+        if len(users) != len(user_assigned_ids):
+            return {
+                "error": "One or more users do not exist or are inactive"
+            }, 404
+
+        case = db.session.scalar(
+            select(Case)
+            .where(Case.case_id == case_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+
+        if case is None or case.is_deleted:
+
+            db.session.rollback()
+
+            return {"error": "Case not found"}, 404
+
+        # Reload membership after obtaining the lock.
+        db.session.expire(case, ["assigned_users"])
+
+        old_user_ids = {
+            user.user_id
+            for user in case.assigned_users
+        }
+
+        if action == "add":
+
+            current_users = set(case.assigned_users)
+            users_to_add = set(users)
+
+            case.assigned_users = list(
+                current_users | users_to_add
+            )
+
+        if action == "delete":
+
+            case.assigned_users = [
+                assigned_user
+                for assigned_user in case.assigned_users
+                if assigned_user not in users
+            ]
+
+        new_user_ids = {
+            user.user_id
+            for user in case.assigned_users
+        }
+
+        if old_user_ids == new_user_ids:
+
+            db.session.rollback()
+
+            return {
+                "error": "Assigned users did not change"
+            }, 400
+
+        add_log({
+            "case_id": case.case_id,
+            "user_id": acting_user.user_id,
+            "action": AUDIT_ACTIONS[
+                "CASE_ASSIGNED_USERS_CHANGED"
+            ],
+            "old_value": str(sorted(old_user_ids)),
+            "new_value": str(sorted(new_user_ids)),
+        })
+
+        new_recipients = new_user_ids - old_user_ids
+
+        for recipient_id in sorted(new_recipients):
+
+            create_notification(
+                recipient_id=recipient_id,
+                actor_id=acting_user.user_id,
+                event_type="case_assigned",
+                case_id=case.case_id,
+            )
+
+        case.updated_by = acting_user.user_id
+
+        db.session.flush()
+
+        result = case.serialize()
+
+        db.session.commit()
+
+        return result, 200
+
+    except SQLAlchemyError:
+
+        db.session.rollback()
+
+        return {"error": "Database error"}, 500
+
+    except Exception:
+
+        db.session.rollback()
+        raise
 
 def edit_case_client(client_id, case_id, user_id):
     case = db.session.get(Case, case_id)

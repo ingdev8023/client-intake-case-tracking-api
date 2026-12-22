@@ -200,6 +200,17 @@ Backend implementation completed and validated in an
 isolated PostgreSQL environment. Deployment is tracked
 separately under Release 1 — Core Operations.
 
+### Persistent Notification System
+
+Provide persistent in-app notifications for operational assignment events, allowing users to identify new responsibilities through a personal notification inbox.
+
+Notifications are for:
+
+- Initial case assignment or addition of a new case member. 
+- Creation of a task assigned to another user. 
+- Transfer of an existing task to another user. 
+- Self-notifications are suppressed..
+
 ---
 
 ## Project Structure

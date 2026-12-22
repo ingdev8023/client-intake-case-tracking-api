@@ -27,6 +27,12 @@ from werkzeug.exceptions import (
     UnsupportedMediaType,
 )
 
+from app.services.notifications import (
+    get_notifications,
+    get_unread_count,
+    mark_notification_read,
+)
+
 routes_blueprint = Blueprint("routes", __name__)
 
 def active_jwt_required(route_handler):
@@ -98,7 +104,7 @@ def cases():
         case_data = request.get_json()
         if not case_data:
             return {"error": "Invalid JSON"}, 400
-        return add_case(case_data)
+        return add_case(case_data,int(get_jwt_identity()),)
     
     return get_cases(request.args.to_dict())
 
@@ -401,3 +407,41 @@ def download_case_document(case_id, document_id):
     ] = "nosniff"
 
     return response
+
+
+@routes_blueprint.route(
+    "/notifications",
+    methods=["GET"],
+)
+@active_jwt_required
+def retrieve_notifications():
+
+    return get_notifications(
+        int(get_jwt_identity()),
+        page=request.args.get("page", "1"),
+        limit=request.args.get("limit", "10"),
+    )
+
+
+@routes_blueprint.route(
+    "/notifications/unread-count",
+    methods=["GET"],
+)
+@active_jwt_required
+def retrieve_unread_notification_count():
+
+    return get_unread_count(
+        int(get_jwt_identity())
+    )
+
+@routes_blueprint.route(
+    "/notifications/<int:notification_id>/read",
+    methods=["PATCH"],
+)
+@active_jwt_required
+def read_notification(notification_id):
+
+    return mark_notification_read(
+        notification_id,
+        int(get_jwt_identity()),
+    )

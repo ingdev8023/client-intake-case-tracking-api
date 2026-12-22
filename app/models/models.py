@@ -349,5 +349,106 @@ class Document(db.Model):
             ).isoformat().replace("+00:00", "Z"),
         }
 
+
+class Notification(db.Model):
+
+    __tablename__ = "notifications"
+
+    __table_args__ = (
+        db.CheckConstraint(
+            """
+            (event_type = 'case_assigned'
+                AND task_id IS NULL)
+            OR
+            (event_type IN (
+                'task_assigned',
+                'task_reassigned'
+            ) AND task_id IS NOT NULL)
+            """,
+            name="ck_notifications_event_reference",
+        ),
+        db.Index(
+            "ix_notifications_recipient_created_id",
+            "recipient_id",
+            "created_at",
+            "notification_id",
+        ),
+        db.Index(
+            "ix_notifications_recipient_read",
+            "recipient_id",
+            "read_at",
+        ),
+    )
+
+    notification_id = db.Column(
+        db.Integer,
+        primary_key=True,
+        autoincrement=True,
+    )
+
+    recipient_id = db.Column(
+        db.Integer,
+        db.ForeignKey("user.user_id"),
+        nullable=False,
+    )
+
+    actor_id = db.Column(
+        db.Integer,
+        db.ForeignKey("user.user_id"),
+        nullable=False,
+    )
+
+    case_id = db.Column(
+        db.Integer,
+        db.ForeignKey("cases.case_id"),
+        nullable=False,
+    )
+
+    task_id = db.Column(
+        db.Integer,
+        db.ForeignKey("tasks.task_id"),
+        nullable=True,
+    )
+
+    event_type = db.Column(
+        db.String(50),
+        nullable=False,
+    )
+
+    created_at = db.Column(
+        db.DateTime,
+        nullable=False,
+        default=lambda: datetime.now(
+            timezone.utc
+        ).replace(tzinfo=None),
+    )
+
+    read_at = db.Column(
+        db.DateTime,
+        nullable=True,
+    )
+
+    def serialize(self):
+
+        return {
+            "notification_id": self.notification_id,
+            "recipient_id": self.recipient_id,
+            "actor_id": self.actor_id,
+            "case_id": self.case_id,
+            "task_id": self.task_id,
+            "event_type": self.event_type,
+            "created_at": self.created_at.replace(
+                tzinfo=timezone.utc
+            ).isoformat().replace("+00:00", "Z"),
+            "read_at": (
+                self.read_at.replace(
+                    tzinfo=timezone.utc
+                ).isoformat().replace("+00:00", "Z")
+                if self.read_at is not None
+                else None
+            ),
+            "is_read": self.read_at is not None,
+        }
+
     
     
