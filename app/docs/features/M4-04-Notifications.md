@@ -78,4 +78,4 @@ Final synthetic database state:
 
 Target release: Release 3.
 
-Status: Implementation and isolated PostgreSQL validation completed. Deployment pending.
+Status: Implementation and isolated PostgreSQL validation completed. Deployed
