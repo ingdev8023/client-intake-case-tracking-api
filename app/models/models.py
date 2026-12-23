@@ -450,5 +450,91 @@ class Notification(db.Model):
             "is_read": self.read_at is not None,
         }
 
+class Workflow(db.Model):
+
+    __tablename__ = "workflows"
+
+    __table_args__ = (
+        db.UniqueConstraint(
+            "workflow_key",
+            name="uq_workflows_key",
+        ),
+    )
+
+    workflow_id = db.Column(
+        db.Integer,
+        primary_key=True,
+        autoincrement=True,
+    )
+
+    workflow_key = db.Column(
+        db.String(80),
+        nullable=False,
+    )
+
+    workflow_name = db.Column(
+        db.String(120),
+        nullable=False,
+    )
+
+    created_at = db.Column(
+        db.DateTime,
+        nullable=False,
+        default=lambda: datetime.now(
+            timezone.utc
+        ).replace(tzinfo=None),
+    )
+
+class WorkflowVersion(db.Model):
+
+    __tablename__ = "workflow_versions"
+
+    __table_args__ = (
+        db.UniqueConstraint(
+            "workflow_id",
+            "version_number",
+            name="uq_workflow_versions_number",
+        ),
+        db.CheckConstraint(
+            "version_number > 0",
+            name="ck_workflow_versions_positive_number",
+        ),
+        db.CheckConstraint(
+            "status IN ('draft', 'published', 'retired')",
+            name="ck_workflow_versions_status",
+        ),
+    )
+
+    workflow_version_id = db.Column(
+        db.Integer,
+        primary_key=True,
+        autoincrement=True,
+    )
+
+    workflow_id = db.Column(
+        db.Integer,
+        db.ForeignKey("workflows.workflow_id"),
+        nullable=False,
+    )
+
+    version_number = db.Column(
+        db.Integer,
+        nullable=False,
+    )
+
+    status = db.Column(
+        db.String(20),
+        nullable=False,
+        default="draft",
+    )
+
+    created_at = db.Column(
+        db.DateTime,
+        nullable=False,
+        default=lambda: datetime.now(
+            timezone.utc
+        ).replace(tzinfo=None),
+    )
+
     
     
