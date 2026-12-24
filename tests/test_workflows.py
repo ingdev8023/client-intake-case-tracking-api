@@ -1,7 +1,7 @@
 import pytest
 
 from sqlalchemy.exc import IntegrityError
-
+from sqlalchemy import text
 from app.extensions.extensions import db
 from app.models import models
 
@@ -172,3 +172,269 @@ def test_invalid_workflow_status_is_rejected(app):
         db.session.commit()
 
     db.session.rollback()
+
+@pytest.fixture()
+def workflow_graph_app(app):
+
+    db.session.execute(
+        text("PRAGMA foreign_keys = ON")
+    )
+
+    enabled = db.session.execute(
+        text("PRAGMA foreign_keys")
+    ).scalar_one()
+
+    assert enabled == 1
+
+    yield app
+
+
+def create_graph_version(number=1):
+
+    workflow = create_workflow()
+    version = create_version(
+        workflow,
+        number=number,
+    )
+
+    db.session.flush()
+
+    return version
+
+
+def create_stage(version, key, name):
+
+    stage = models.WorkflowStage(
+        workflow_version_id=version.workflow_version_id,
+        stage_key=key,
+        stage_name=name,
+    )
+
+    db.session.add(stage)
+
+    return stage
+
+
+def create_transition(version, source, target):
+
+    transition = models.WorkflowTransition(
+        workflow_version_id=version.workflow_version_id,
+        from_stage_id=source.stage_id,
+        to_stage_id=target.stage_id,
+    )
+
+    db.session.add(transition)
+
+    return transition
+
+def test_workflow_stage_can_be_persisted(
+    workflow_graph_app,
+):
+
+    version = create_graph_version()
+
+    stage = create_stage(
+        version,
+        "intake",
+        "Client intake",
+    )
+
+    db.session.commit()
+
+    stage_id = stage.stage_id
+
+    db.session.remove()
+
+    persisted = db.session.get(
+        models.WorkflowStage,
+        stage_id,
+    )
+
+    assert persisted is not None
+    assert persisted.stage_key == "intake"
+    assert persisted.stage_name == "Client intake"
+
+
+def test_stage_key_is_unique_within_version(
+    workflow_graph_app,
+):
+
+    version = create_graph_version()
+
+    create_stage(version, "intake", "Intake")
+
+    db.session.commit()
+
+    create_stage(
+        version,
+        "intake",
+        "Another intake",
+    )
+
+    with pytest.raises(IntegrityError):
+        db.session.commit()
+
+    db.session.rollback()
+
+
+def test_different_versions_can_share_stage_key(
+    workflow_graph_app,
+):
+
+    first = create_graph_version()
+
+    second = create_version(
+        db.session.get(
+            models.Workflow,
+            first.workflow_id,
+        ),
+        number=2,
+    )
+
+    db.session.flush()
+
+    create_stage(first, "intake", "Original intake")
+    create_stage(second, "intake", "Updated intake")
+
+    db.session.commit()
+
+    assert db.session.query(
+        models.WorkflowStage
+    ).count() == 2
+
+def test_workflow_transition_can_be_persisted(
+    workflow_graph_app,
+):
+
+    version = create_graph_version()
+
+    source = create_stage(version, "intake", "Intake")
+    target = create_stage(version, "review", "Review")
+
+    db.session.flush()
+
+    transition = create_transition(
+        version,
+        source,
+        target,
+    )
+
+    db.session.commit()
+
+    assert transition.transition_id is not None
+    assert transition.from_stage_id == source.stage_id
+    assert transition.to_stage_id == target.stage_id
+
+
+def test_reverse_transition_is_allowed(
+    workflow_graph_app,
+):
+
+    version = create_graph_version()
+
+    review = create_stage(version, "review", "Review")
+    edits = create_stage(version, "edits", "Edits")
+
+    db.session.flush()
+
+    create_transition(version, review, edits)
+    create_transition(version, edits, review)
+
+    db.session.commit()
+
+    assert db.session.query(
+        models.WorkflowTransition
+    ).count() == 2
+
+
+def test_duplicate_transition_is_rejected(
+    workflow_graph_app,
+):
+
+    version = create_graph_version()
+
+    source = create_stage(version, "intake", "Intake")
+    target = create_stage(version, "review", "Review")
+
+    db.session.flush()
+
+    create_transition(version, source, target)
+
+    db.session.commit()
+
+    create_transition(version, source, target)
+
+    with pytest.raises(IntegrityError):
+        db.session.commit()
+
+    db.session.rollback()
+
+
+def test_self_transition_is_rejected(
+    workflow_graph_app,
+):
+
+    version = create_graph_version()
+
+    stage = create_stage(version, "intake", "Intake")
+
+    db.session.flush()
+
+    create_transition(version, stage, stage)
+
+    with pytest.raises(IntegrityError):
+        db.session.commit()
+
+    db.session.rollback()
+
+@pytest.mark.parametrize(
+    "invalid_endpoint",
+    ["source", "target"],
+)
+def test_cross_version_transition_is_rejected(
+    workflow_graph_app,
+    invalid_endpoint,
+):
+
+    first = create_graph_version()
+
+    second = create_version(
+        db.session.get(
+            models.Workflow,
+            first.workflow_id,
+        ),
+        number=2,
+    )
+
+    db.session.flush()
+
+    source = create_stage(first, "intake", "Intake")
+    target = create_stage(first, "review", "Review")
+
+    foreign_stage = create_stage(
+        second,
+        "intake",
+        "Other version intake",
+    )
+
+    db.session.commit()
+
+    if invalid_endpoint == "source":
+        source = foreign_stage
+    else:
+        target = foreign_stage
+
+    create_transition(first, source, target)
+
+    with pytest.raises(IntegrityError):
+        db.session.commit()
+
+    db.session.rollback()
+
+    assert db.session.query(
+        models.WorkflowTransition
+    ).count() == 0
+
+    assert db.session.query(
+        models.WorkflowStage
+    ).count() == 3
