@@ -536,5 +536,105 @@ class WorkflowVersion(db.Model):
         ).replace(tzinfo=None),
     )
 
+
+class WorkflowStage(db.Model):
+
+    __tablename__ = "workflow_stages"
+
+    __table_args__ = (
+        db.UniqueConstraint(
+            "workflow_version_id",
+            "stage_key",
+            name="uq_workflow_stages_key",
+        ),
+        db.UniqueConstraint(
+            "workflow_version_id",
+            "stage_id",
+            name="uq_workflow_stages_version_stage",
+        ),
+    )
+
+    stage_id = db.Column(
+        db.Integer,
+        primary_key=True,
+        autoincrement=True,
+    )
+
+    workflow_version_id = db.Column(
+        db.Integer,
+        db.ForeignKey(
+            "workflow_versions.workflow_version_id"
+        ),
+        nullable=False,
+    )
+
+    stage_key = db.Column(
+        db.String(80),
+        nullable=False,
+    )
+
+    stage_name = db.Column(
+        db.String(120),
+        nullable=False,
+    )
+
+class WorkflowTransition(db.Model):
+
+    __tablename__ = "workflow_transitions"
+
+    __table_args__ = (
+        db.ForeignKeyConstraint(
+            ["workflow_version_id", "from_stage_id"],
+            [
+                "workflow_stages.workflow_version_id",
+                "workflow_stages.stage_id",
+            ],
+            name="fk_workflow_transitions_source",
+        ),
+        db.ForeignKeyConstraint(
+            ["workflow_version_id", "to_stage_id"],
+            [
+                "workflow_stages.workflow_version_id",
+                "workflow_stages.stage_id",
+            ],
+            name="fk_workflow_transitions_target",
+        ),
+        db.UniqueConstraint(
+            "workflow_version_id",
+            "from_stage_id",
+            "to_stage_id",
+            name="uq_workflow_transitions_edge",
+        ),
+        db.CheckConstraint(
+            "from_stage_id != to_stage_id",
+            name="ck_workflow_transitions_no_self_loop",
+        ),
+    )
+
+    transition_id = db.Column(
+        db.Integer,
+        primary_key=True,
+        autoincrement=True,
+    )
+
+    workflow_version_id = db.Column(
+        db.Integer,
+        db.ForeignKey(
+            "workflow_versions.workflow_version_id"
+        ),
+        nullable=False,
+    )
+
+    from_stage_id = db.Column(
+        db.Integer,
+        nullable=False,
+    )
+
+    to_stage_id = db.Column(
+        db.Integer,
+        nullable=False,
+    )
+
+
     
     
