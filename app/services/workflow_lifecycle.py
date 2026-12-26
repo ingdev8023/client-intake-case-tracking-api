@@ -19,19 +19,6 @@ class WorkflowLifecycleError(ValueError):
 
         super().__init__(code)
 
-def publish_workflow_version(
-    workflow_version_id: int,
-) -> dict:
-
-    raise NotImplementedError
-
-
-def retire_workflow_version(
-    workflow_version_id: int,
-) -> dict:
-
-    raise NotImplementedError
-
 def lock_workflow_version(
     workflow_version_id: int,
 ) -> WorkflowVersion:

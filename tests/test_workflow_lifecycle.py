@@ -552,4 +552,3 @@ def test_incomplete_draft_can_be_saved_but_not_published(
     ).filter_by(
         workflow_version_id=draft_version,
     ).count() == 5
-
