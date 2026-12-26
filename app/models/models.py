@@ -552,6 +552,10 @@ class WorkflowStage(db.Model):
             "stage_id",
             name="uq_workflow_stages_version_stage",
         ),
+        db.CheckConstraint(
+            "NOT (is_initial AND is_terminal)",
+            name="ck_workflow_stages_distinct_markers",
+),
     )
 
     stage_id = db.Column(
@@ -576,6 +580,18 @@ class WorkflowStage(db.Model):
     stage_name = db.Column(
         db.String(120),
         nullable=False,
+    )
+    is_initial = db.Column(
+    db.Boolean,
+    nullable=False,
+    default=False,
+    server_default=db.false(),
+    )
+    is_terminal = db.Column(
+    db.Boolean,
+    nullable=False,
+    default=False,
+    server_default=db.false(),
     )
 
 class WorkflowTransition(db.Model):

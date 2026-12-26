@@ -438,3 +438,174 @@ def test_cross_version_transition_is_rejected(
     assert db.session.query(
         models.WorkflowStage
     ).count() == 3
+
+def test_stage_markers_default_to_false(
+    workflow_graph_app,
+):
+
+    version = create_graph_version()
+
+    stage = create_stage(
+        version,
+        "review",
+        "Review",
+    )
+
+    db.session.commit()
+
+    stage_id = stage.stage_id
+
+    db.session.remove()
+
+    persisted = db.session.get(
+        models.WorkflowStage,
+        stage_id,
+    )
+
+    assert persisted.is_initial is False
+    assert persisted.is_terminal is False
+
+
+def test_initial_and_terminal_markers_persist(
+    workflow_graph_app,
+):
+
+    version = create_graph_version()
+
+    initial = models.WorkflowStage(
+        workflow_version_id=version.workflow_version_id,
+        stage_key="intake",
+        stage_name="Intake",
+        is_initial=True,
+    )
+
+    terminal = models.WorkflowStage(
+        workflow_version_id=version.workflow_version_id,
+        stage_key="completed",
+        stage_name="Completed",
+        is_terminal=True,
+    )
+
+    db.session.add_all([initial, terminal])
+    db.session.commit()
+
+    initial_id = initial.stage_id
+    terminal_id = terminal.stage_id
+
+    db.session.remove()
+
+    initial = db.session.get(
+        models.WorkflowStage,
+        initial_id,
+    )
+
+    terminal = db.session.get(
+        models.WorkflowStage,
+        terminal_id,
+    )
+
+    assert initial.is_initial is True
+    assert initial.is_terminal is False
+
+    assert terminal.is_initial is False
+    assert terminal.is_terminal is True
+
+
+def test_stage_cannot_be_initial_and_terminal(
+    workflow_graph_app,
+):
+
+    version = create_graph_version()
+
+    stage = models.WorkflowStage(
+        workflow_version_id=version.workflow_version_id,
+        stage_key="single_stage",
+        stage_name="Single stage",
+        is_initial=True,
+        is_terminal=True,
+    )
+
+    db.session.add(stage)
+
+    with pytest.raises(IntegrityError):
+        db.session.commit()
+
+    db.session.rollback()
+
+
+def test_draft_allows_multiple_stage_markers(
+    workflow_graph_app,
+):
+
+    version = create_graph_version()
+
+    stages = [
+        models.WorkflowStage(
+            workflow_version_id=version.workflow_version_id,
+            stage_key=key,
+            stage_name=key,
+            is_initial=initial,
+            is_terminal=terminal,
+        )
+        for key, initial, terminal in [
+            ("intake_a", True, False),
+            ("intake_b", True, False),
+            ("completed_a", False, True),
+            ("completed_b", False, True),
+        ]
+    ]
+
+    db.session.add_all(stages)
+    db.session.commit()
+
+    assert version.status == "draft"
+
+    assert db.session.query(
+        models.WorkflowStage
+    ).filter_by(
+        workflow_version_id=version.workflow_version_id,
+        is_initial=True,
+    ).count() == 2
+
+    assert db.session.query(
+        models.WorkflowStage
+    ).filter_by(
+        workflow_version_id=version.workflow_version_id,
+        is_terminal=True,
+    ).count() == 2
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["is_initial", "is_terminal"],
+)
+def test_stage_markers_cannot_be_null(
+    workflow_graph_app,
+    field,
+):
+
+    version = create_graph_version()
+
+    stage = create_stage(
+        version,
+        "review",
+        "Review",
+    )
+
+    db.session.commit()
+
+    stage_id = stage.stage_id
+
+    statement = (
+        db.update(models.WorkflowStage)
+        .where(
+            models.WorkflowStage.stage_id == stage_id
+        )
+        .values(**{field: None})
+    )
+
+    with pytest.raises(IntegrityError):
+        db.session.execute(statement)
+        db.session.commit()
+
+    db.session.rollback()
