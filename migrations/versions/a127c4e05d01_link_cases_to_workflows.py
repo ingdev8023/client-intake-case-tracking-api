@@ -50,6 +50,10 @@ def _get_connection():
 def _lock_migration_tables(connection):
 
     connection.execute(
+        sa.text("SET LOCAL lock_timeout = '10s'")
+    )
+
+    connection.execute(
         sa.text("""
             LOCK TABLE
                 cases,
@@ -456,6 +460,27 @@ def _validate_downgrade(connection):
         raise RuntimeError(
             "Unsafe downgrade: "
             f"{incompatible_cases} incompatible case(s)"
+        )
+
+    expected_keys = {
+        stage[0]
+        for stage in LEGACY_STAGES
+    }
+
+    stored_keys = set(
+        connection.execute(
+            sa.text("""
+                SELECT DISTINCT case_stage
+                FROM cases
+            """)
+        ).scalars()
+    )
+
+    if stored_keys - expected_keys:
+
+        raise RuntimeError(
+            "Unsafe downgrade: "
+            "unsupported legacy stage values"
         )
 
     return (
