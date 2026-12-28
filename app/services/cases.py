@@ -1,4 +1,4 @@
-from app.models.models import Case, Client, User
+from app.models.models import Case, Client, User, WorkflowStage
 from app.extensions.extensions import db
 from app.config.constants import ALLOWED_STAGE_TRANSITIONS, AUDIT_ACTIONS, ALLOWED_CASE_TYPES, CASE_USERS_ACTIONS, USER_ROLES
 from app.services.audit_log import add_log
@@ -11,8 +11,230 @@ from sqlalchemy import select, and_, or_, text, func
 from sqlalchemy.orm import selectinload
 from datetime import datetime, date, timezone
 from math import ceil
+from app.services.workflow_lifecycle import (
+    WorkflowLifecycleError,
+    lock_workflow_version,
+)
+
+def _resolve_initial_workflow_stage(
+    workflow_version_id: int,
+) -> tuple[int, str]:
+
+    version = lock_workflow_version(
+        workflow_version_id
+    )
+
+    if version.status != "published":
+
+        raise WorkflowLifecycleError(
+            "workflow_version_not_published"
+        )
+
+    stages = db.session.execute(
+        db.select(
+            WorkflowStage.stage_id,
+            WorkflowStage.stage_key,
+        )
+        .where(
+            WorkflowStage.workflow_version_id
+            == workflow_version_id,
+            WorkflowStage.is_initial.is_(True),
+        )
+        .limit(2)
+    ).all()
+
+    if len(stages) != 1:
+
+        raise WorkflowLifecycleError(
+            "invalid_initial_stage_count"
+        )
+
+    initial_stage = stages[0]
+
+    return (
+        initial_stage.stage_id,
+        initial_stage.stage_key,
+    )
 
 
+def add_case(case_data, user_id):
+
+    workflow_managed = (
+        "workflow_version_id" in case_data
+    )
+
+    workflow_version_id = None
+    current_stage_id = None
+
+    if workflow_managed:
+
+        workflow_version_id = case_data[
+            "workflow_version_id"
+        ]
+
+        if (
+            type(workflow_version_id) is not int
+            or not 1 <= workflow_version_id <= 2_147_483_647
+        ):
+
+            return {
+                "error": "invalid_workflow_version_id"
+            }, 400
+
+    if (
+        "current_stage_id" in case_data
+        or (
+            workflow_managed
+            and "case_stage" in case_data
+        )
+    ):
+
+        return {
+            "error": "workflow_stage_is_server_managed"
+        }, 400
+
+    required_fields = [
+        "case_type",
+        "case_status",
+        "client_id",
+        "assigned_user_ids",
+    ]
+
+    if not workflow_managed:
+
+        required_fields.insert(2, "case_stage")
+
+    for field in required_fields:
+
+        if not case_data.get(field):
+
+            return {
+                "error": f"{field} is required"
+            }, 400
+
+    try:
+
+        acting_user = db.session.get(
+            User,
+            user_id,
+        )
+
+        if acting_user is None:
+
+            db.session.rollback()
+
+            return {"error": "User not found"}, 404
+
+        if not acting_user.is_active:
+
+            db.session.rollback()
+
+            return {"error": "User not active"}, 403
+
+        client = db.session.get(
+            Client,
+            case_data["client_id"],
+        )
+
+        if client is None:
+
+            db.session.rollback()
+
+            return {
+                "error": "Client does not exist"
+            }, 404
+
+        users = User.query.filter(
+            User.user_id.in_(
+                case_data["assigned_user_ids"]
+            ),
+            User.is_active.is_(True),
+        ).all()
+
+        if len(users) != len(
+            case_data["assigned_user_ids"]
+        ):
+
+            db.session.rollback()
+
+            return {
+                "error": (
+                    "One or more users do not exist "
+                    "or are inactive"
+                )
+            }, 404
+
+        case_stage = case_data.get("case_stage")
+
+        if workflow_managed:
+
+            (
+                current_stage_id,
+                case_stage,
+            ) = _resolve_initial_workflow_stage(
+                workflow_version_id
+            )
+
+        case_to_add = Case(
+            case_type=case_data.get("case_type"),
+            case_status=case_data.get("case_status"),
+            case_stage=case_stage,
+            client_id=case_data.get("client_id"),
+            workflow_version_id=workflow_version_id,
+            current_stage_id=current_stage_id,
+        )
+
+        case_to_add.assigned_users.extend(users)
+
+        db.session.add(case_to_add)
+        db.session.flush()
+
+        for assigned_user in users:
+
+            create_notification(
+                recipient_id=assigned_user.user_id,
+                actor_id=acting_user.user_id,
+                event_type="case_assigned",
+                case_id=case_to_add.case_id,
+            )
+
+        result = case_to_add.serialize()
+
+        db.session.commit()
+
+        return result, 201
+
+    except WorkflowLifecycleError as exc:
+
+        db.session.rollback()
+
+        if exc.code == "workflow_version_not_found":
+
+            return {"error": exc.code}, 404
+
+        if exc.code in (
+            "workflow_version_not_published",
+            "invalid_initial_stage_count",
+        ):
+
+            return {"error": exc.code}, 409
+
+        raise
+
+    except SQLAlchemyError:
+
+        db.session.rollback()
+
+        return {"error": "Database error"}, 500
+
+    except Exception:
+
+        db.session.rollback()
+
+        raise
+
+
+"""
 def add_case(case_data, user_id):
 
     required_fields = [
@@ -95,6 +317,27 @@ def add_case(case_data, user_id):
 
         db.session.rollback()
         raise
+"""
+
+
+def _parse_workflow_filter_id(value) -> int:
+
+    if isinstance(value, str):
+
+        if not value.isascii() or not value.isdecimal():
+
+            raise ValueError("Invalid identifier")
+
+        value = int(value)
+
+    if (
+        type(value) is not int
+        or not 1 <= value <= 2_147_483_647
+    ):
+
+        raise ValueError("Invalid identifier")
+
+    return value
 
 
 def get_cases(filters=None): 
@@ -122,7 +365,9 @@ def get_cases(filters=None):
         "case_type": Case.case_type,
         "client_id": Case.client_id,
         "created_after": Case.created_at,
-        "created_before":Case.created_at
+        "created_before":Case.created_at,
+        "workflow_version_id": Case.workflow_version_id,
+        "current_stage_id": Case.current_stage_id,
     }
 
     conditions = []
@@ -140,15 +385,46 @@ def get_cases(filters=None):
                 return {"error": "Invalid date format. Use YYYY-MM-DD"}, 400
 
             conditions.append(column > date_value)
+        
         elif key == "created_before":
+
             try:
+
                 date_value = datetime.fromisoformat(value)
+
             except ValueError:
-                return {"error": "Invalid date format. Use YYYY-MM-DD"}, 400
-            
+
+                return {
+                    "error": "Invalid date format. Use YYYY-MM-DD"
+                }, 400
+
             conditions.append(column < date_value)
+
+        elif key in (
+            "workflow_version_id",
+            "current_stage_id",
+        ):
+
+            try:
+
+                identifier = _parse_workflow_filter_id(
+                    value
+                )
+
+            except ValueError:
+
+                return {
+                    "error": f"invalid_{key}"
+                }, 400
+
+            conditions.append(
+                column == identifier
+            )
+
         else:
+
             conditions.append(column == value)
+
 
     conditions.append(Case.is_deleted.is_(False))
 
@@ -162,7 +438,10 @@ def get_cases(filters=None):
 
     paginated_query = (
     query
-    .order_by(Case.created_at.desc())
+    .order_by(
+    Case.created_at.desc(),
+    Case.case_id.desc(),
+)
     .limit(limit)
     .offset((page - 1) * limit)
     .options(
@@ -273,7 +552,14 @@ def edit_case_stage(new_stage, case_id, user_id):
     
     
     try:  
+        if case.workflow_version_id is not None:
 
+            db.session.rollback()
+
+            return {
+                "error": "workflow_stage_transition_required"
+            }, 409
+        
         allowed_next_stages = ALLOWED_STAGE_TRANSITIONS.get(case.case_stage)
 
         if allowed_next_stages is None:
