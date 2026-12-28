@@ -40,10 +40,53 @@ class User(db.Model):
 class Case(db.Model):
     __tablename__ = 'cases'
 
+
+    __table_args__ = (
+        db.ForeignKeyConstraint(
+            ["workflow_version_id", "current_stage_id"],
+            [
+                "workflow_stages.workflow_version_id",
+                "workflow_stages.stage_id",
+            ],
+            name="fk_cases_workflow_stage",
+        ),
+        db.CheckConstraint(
+            """
+            (
+                workflow_version_id IS NULL
+                AND current_stage_id IS NULL
+            )
+            OR
+            (
+                workflow_version_id IS NOT NULL
+                AND current_stage_id IS NOT NULL
+            )
+            """,
+            name="ck_cases_workflow_reference_pair",
+        ),
+        db.Index(
+            "ix_cases_workflow_stage",
+            "workflow_version_id",
+            "current_stage_id",
+        ),
+    )
+
+
     case_id = db.Column(db.Integer, primary_key =True)
     case_type =  db.Column(db.String(120), unique=False, nullable=False)
     case_status= db.Column(db.String(120), unique=False, nullable=False)
     case_stage = db.Column(db.String(120), unique=False, nullable=False) 
+
+    workflow_version_id = db.Column(
+        db.Integer,
+        nullable=True,
+    )
+
+    current_stage_id = db.Column(
+        db.Integer,
+        nullable=True,
+    )
+
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
     updated_at = db.Column(
         db.DateTime,
@@ -75,6 +118,8 @@ class Case(db.Model):
             "case_type": self.case_type,
             "case_status": self.case_status,
             "case_stage": self.case_stage,
+            "workflow_version_id": self.workflow_version_id,
+            "current_stage_id": self.current_stage_id,
             "created_at": str(self.created_at),
             "updated_at": str(self.updated_at),
             "assigned_users": [user.serialize() for user in self.assigned_users],
