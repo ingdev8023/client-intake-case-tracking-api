@@ -1,4 +1,4 @@
-from app.models.models import Case, Client, User, WorkflowStage
+from app.models.models import Case, Client, User, WorkflowStage, CaseStageHistory, WorkflowTransition, WorkflowVersion
 from app.extensions.extensions import db
 from app.config.constants import ALLOWED_STAGE_TRANSITIONS, AUDIT_ACTIONS, ALLOWED_CASE_TYPES, CASE_USERS_ACTIONS, USER_ROLES
 from app.services.audit_log import add_log
@@ -197,6 +197,19 @@ def add_case(case_data, user_id):
                 event_type="case_assigned",
                 case_id=case_to_add.case_id,
             )
+
+
+        if workflow_managed:
+
+            history = CaseStageHistory(
+                case_id=case_to_add.case_id,
+                workflow_version_id=workflow_version_id,
+                from_stage_id=None,
+                to_stage_id=current_stage_id,
+                changed_by=acting_user.user_id,
+            )
+
+            db.session.add(history)
 
         result = case_to_add.serialize()
 
@@ -462,11 +475,51 @@ def get_cases(filters=None):
         }
     }), 200
 
+
 def get_case(case_id):
-    case = db.session.get(Case, case_id)
-    if case is None or case.is_deleted:
-        return jsonify({"error": "Case not found"}), 404
-    return case.serialize(),200
+
+    latest_history = (
+        select(CaseStageHistory.history_id)
+        .where(
+            CaseStageHistory.case_id == Case.case_id
+        )
+        .order_by(
+            CaseStageHistory.history_id.desc()
+        )
+        .limit(1)
+        .correlate(Case)
+        .scalar_subquery()
+    )
+
+    row = db.session.execute(
+        select(
+            Case,
+            latest_history.label("latest_history_id"),
+        )
+        .where(Case.case_id == case_id)
+        .execution_options(populate_existing=True)
+    ).one_or_none()
+
+    if row is None:
+
+        return jsonify({
+            "error": "Case not found"
+        }), 404
+
+    case, latest_history_id = row
+
+    if case.is_deleted:
+
+        return jsonify({
+            "error": "Case not found"
+        }), 404
+
+    result = case.serialize()
+
+    result["latest_history_id"] = latest_history_id
+
+    return result, 200
+
 
 """ def edit_case(case_id, case_data, user_id):
     case = db.session.get(Case, case_id)
@@ -595,6 +648,257 @@ def edit_case_stage(new_stage, case_id, user_id):
     except IntegrityError:
         db.session.rollback()
         return {"error": "Database error"}, 500  
+
+def _is_valid_transition_id(value):
+
+    return (
+        type(value) is int
+        and 1 <= value <= 2_147_483_647
+    )
+
+def transition_case_stage(
+    case_id,
+    user_id,
+    expected_stage_id,
+    expected_history_id,
+    to_stage_id,
+):
+
+    identifiers = (
+        case_id,
+        user_id,
+        expected_stage_id,
+        to_stage_id,
+    )
+
+    if not all(
+        _is_valid_transition_id(value)
+        for value in identifiers
+    ):
+
+        return {
+            "error": "invalid_transition_input"
+        }, 400
+
+    if (
+        expected_history_id is not None
+        and not _is_valid_transition_id(
+            expected_history_id
+        )
+    ):
+
+        return {
+            "error": "invalid_transition_input"
+        }, 400
+
+    def reject(error, status):
+
+        db.session.rollback()
+
+        return {"error": error}, status
+
+    try:
+
+        actor = db.session.get(
+            User,
+            user_id,
+            populate_existing=True,
+        )
+
+        if actor is None:
+
+            return reject("user_not_found", 404)
+
+        if not actor.is_active:
+
+            return reject("user_not_active", 403)
+
+        case = db.session.scalar(
+            select(Case)
+            .where(Case.case_id == case_id)
+            .with_for_update()
+            .execution_options(
+                populate_existing=True
+            )
+        )
+
+        if case is None or case.is_deleted:
+
+            return reject("case_not_found", 404)
+
+        # Authorization
+
+        if actor.user_role != USER_ROLES["ADMIN"]:
+
+            db.session.expire(
+                case,
+                ["assigned_users"],
+            )
+
+            assigned_ids = {
+                user.user_id
+                for user in case.assigned_users
+            }
+
+            if (
+                actor.user_role != USER_ROLES["STAFF"]
+                or actor.user_id not in assigned_ids
+            ):
+
+                return reject(
+                    "case_transition_forbidden",
+                    403,
+                )
+
+        # Workflow eligibility
+
+        if (
+            case.workflow_version_id is None
+            or case.current_stage_id is None
+        ):
+
+            return reject(
+                "case_workflow_not_assigned",
+                409,
+            )
+
+        version_id = case.workflow_version_id
+
+        version_status = db.session.scalar(
+            select(WorkflowVersion.status)
+            .where(
+                WorkflowVersion.workflow_version_id
+                == version_id
+            )
+        )
+
+        if version_status not in (
+            "published",
+            "retired",
+        ):
+
+            return reject(
+                "workflow_version_not_executable",
+                409,
+            )
+
+        # Concurrency preconditions
+
+        latest_history_id = db.session.scalar(
+            select(CaseStageHistory.history_id)
+            .where(
+                CaseStageHistory.case_id == case_id
+            )
+            .order_by(
+                CaseStageHistory.history_id.desc()
+            )
+            .limit(1)
+        )
+
+        if (
+            case.current_stage_id != expected_stage_id
+            or latest_history_id != expected_history_id
+        ):
+
+            return reject("stale_case_stage", 409)
+
+        # Validate current stage representation
+
+        source_key = db.session.scalar(
+            select(WorkflowStage.stage_key)
+            .where(
+                WorkflowStage.workflow_version_id
+                == version_id,
+                WorkflowStage.stage_id
+                == case.current_stage_id,
+            )
+        )
+
+        if (
+            source_key is None
+            or source_key != case.case_stage
+        ):
+
+            return reject(
+                "case_stage_inconsistent",
+                409,
+            )
+
+        # Validate configured transition
+
+        target_key = db.session.scalar(
+            select(WorkflowStage.stage_key)
+            .join(
+                WorkflowTransition,
+                and_(
+                    WorkflowTransition.to_stage_id
+                    == WorkflowStage.stage_id,
+                    WorkflowTransition.workflow_version_id
+                    == WorkflowStage.workflow_version_id,
+                ),
+            )
+            .where(
+                WorkflowTransition.workflow_version_id
+                == version_id,
+                WorkflowTransition.from_stage_id
+                == case.current_stage_id,
+                WorkflowTransition.to_stage_id
+                == to_stage_id,
+            )
+        )
+
+        if target_key is None:
+
+            return reject(
+                "workflow_transition_not_allowed",
+                409,
+            )
+
+        # Persist the movement
+
+        history = CaseStageHistory(
+            case_id=case.case_id,
+            workflow_version_id=version_id,
+            from_stage_id=case.current_stage_id,
+            to_stage_id=to_stage_id,
+            changed_by=actor.user_id,
+        )
+
+        case.current_stage_id = to_stage_id
+        case.case_stage = target_key
+        case.updated_by = actor.user_id
+
+        db.session.add(history)
+
+        add_log({
+            "case_id": case.case_id,
+            "user_id": actor.user_id,
+            "action": AUDIT_ACTIONS["CASE_STAGE_CHANGED"],
+            "old_value": source_key,
+            "new_value": target_key,
+        })
+
+        db.session.flush()
+
+        result = case.serialize()
+
+        result["latest_history_id"] = history.history_id
+
+        db.session.commit()
+
+        return result, 200
+
+    except SQLAlchemyError:
+
+        db.session.rollback()
+
+        return {"error": "Database error"}, 500
+
+    except Exception:
+
+        db.session.rollback()
+
+        raise
 
 def edit_case_status(new_status, case_id, user_id):
     case = db.session.get(Case, case_id)

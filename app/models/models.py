@@ -40,7 +40,6 @@ class User(db.Model):
 class Case(db.Model):
     __tablename__ = 'cases'
 
-
     __table_args__ = (
         db.ForeignKeyConstraint(
             ["workflow_version_id", "current_stage_id"],
@@ -49,6 +48,11 @@ class Case(db.Model):
                 "workflow_stages.stage_id",
             ],
             name="fk_cases_workflow_stage",
+        ),
+        db.UniqueConstraint(
+            "case_id",
+            "workflow_version_id",
+            name="uq_cases_id_workflow_version",
         ),
         db.CheckConstraint(
             """
@@ -695,6 +699,103 @@ class WorkflowTransition(db.Model):
         db.Integer,
         nullable=False,
     )
+
+
+class CaseStageHistory(db.Model):
+
+    __tablename__ = "case_stage_history"
+
+    __table_args__ = (
+        db.ForeignKeyConstraint(
+            ["case_id", "workflow_version_id"],
+            [
+                "cases.case_id",
+                "cases.workflow_version_id",
+            ],
+            name="fk_case_stage_history_case_version",
+        ),
+        db.ForeignKeyConstraint(
+            ["workflow_version_id", "from_stage_id"],
+            [
+                "workflow_stages.workflow_version_id",
+                "workflow_stages.stage_id",
+            ],
+            name="fk_case_stage_history_source",
+        ),
+        db.ForeignKeyConstraint(
+            ["workflow_version_id", "to_stage_id"],
+            [
+                "workflow_stages.workflow_version_id",
+                "workflow_stages.stage_id",
+            ],
+            name="fk_case_stage_history_target",
+        ),
+        db.CheckConstraint(
+            """
+            from_stage_id IS NULL
+            OR from_stage_id != to_stage_id
+            """,
+            name="ck_case_stage_history_no_self_loop",
+        ),
+        db.Index(
+            "uq_case_stage_history_initialization",
+            "case_id",
+            unique=True,
+            postgresql_where=db.text(
+                "from_stage_id IS NULL"
+            ),
+            sqlite_where=db.text(
+                "from_stage_id IS NULL"
+            ),
+        ),
+        db.Index(
+            "ix_case_stage_history_chronological",
+            "case_id",
+            "changed_at",
+            "history_id",
+        ),
+    )
+
+    history_id = db.Column(
+        db.Integer,
+        primary_key=True,
+        autoincrement=True,
+    )
+
+    case_id = db.Column(
+        db.Integer,
+        nullable=False,
+    )
+
+    workflow_version_id = db.Column(
+        db.Integer,
+        nullable=False,
+    )
+
+    from_stage_id = db.Column(
+        db.Integer,
+        nullable=True,
+    )
+
+    to_stage_id = db.Column(
+        db.Integer,
+        nullable=False,
+    )
+
+    changed_by = db.Column(
+        db.Integer,
+        db.ForeignKey("user.user_id"),
+        nullable=False,
+    )
+
+    changed_at = db.Column(
+        db.DateTime,
+        nullable=False,
+        default=lambda: datetime.now(
+            timezone.utc
+        ).replace(tzinfo=None),
+    )
+
 
 
     
