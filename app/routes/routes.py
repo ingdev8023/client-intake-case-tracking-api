@@ -9,7 +9,7 @@ from app.services.users import add_user, get_users, get_user,deactivate_user, ac
 from app.services.notes import add_note,get_notes
 from app.services.audit_log import get_logs
 from app.services.tasks import add_task, get_tasks, update_task_status, reassign_task
-from app.services.cases import add_case, get_cases, get_case,delete_case, edit_case_stage,edit_case_status, edit_case_type, edit_case_users, edit_case_client
+from app.services.cases import add_case, get_cases, get_case,delete_case, edit_case_stage,edit_case_status, edit_case_type, edit_case_users, edit_case_client, transition_case_stage
 from app.extensions.extensions import db, bcrypt, jwt_required, JWTManager,get_jwt_identity
 from app.services.documents import (
     add_document,
@@ -127,6 +127,40 @@ def case_stage_edit(case_id):
     if not case_data:
         return {"error": "Invalid JSON"}, 400
     return edit_case_stage(case_data.get("case_stage"), case_id,current_user_identity)
+
+
+@routes_blueprint.route(
+    "/cases/<int:case_id>/transition",
+    methods=["PATCH"],
+)
+@active_jwt_required
+def case_workflow_transition(case_id):
+
+    payload = request.get_json(silent=True)
+
+    required_fields = {
+        "expected_stage_id",
+        "expected_history_id",
+        "to_stage_id",
+    }
+
+    if (
+        not isinstance(payload, dict)
+        or set(payload) != required_fields
+    ):
+
+        return {
+            "error": "invalid_transition_input"
+        }, 400
+
+    return transition_case_stage(
+        case_id=case_id,
+        user_id=int(get_jwt_identity()),
+        expected_stage_id=payload["expected_stage_id"],
+        expected_history_id=payload["expected_history_id"],
+        to_stage_id=payload["to_stage_id"],
+    )
+
 
 @routes_blueprint.route("/cases/<int:case_id>/status", methods=["PATCH"])
 @active_jwt_required
