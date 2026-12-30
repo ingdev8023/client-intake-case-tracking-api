@@ -10,6 +10,7 @@ from app.services.workflow_validation import (
     validate_workflow_graph,
 )
 
+from app.services.workflow_audit import add_workflow_audit
 
 class WorkflowLifecycleError(ValueError):
 
@@ -119,6 +120,8 @@ def _validate_persisted_graph(
 
 def publish_workflow_version(
     workflow_version_id: int,
+    *,
+    user_id: int | None = None,
 ) -> dict:
 
     try:
@@ -144,6 +147,14 @@ def publish_workflow_version(
             "status": version.status,
         }
 
+        if user_id is not None:
+
+            add_workflow_audit(
+                user_id=user_id,
+                action="workflow_version_published",
+                workflow_version_id=workflow_version_id,
+            )
+
         db.session.commit()
 
         return result
@@ -156,6 +167,8 @@ def publish_workflow_version(
 
 def retire_workflow_version(
     workflow_version_id: int,
+    *,
+    user_id: int | None = None,
 ) -> dict:
 
     try:
@@ -176,6 +189,14 @@ def retire_workflow_version(
             "workflow_version_id": version.workflow_version_id,
             "status": version.status,
         }
+
+        if user_id is not None:
+
+            add_workflow_audit(
+                user_id=user_id,
+                action="workflow_version_retired",
+                workflow_version_id=workflow_version_id,
+                )
 
         db.session.commit()
 
