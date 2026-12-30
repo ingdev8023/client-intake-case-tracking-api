@@ -797,6 +797,67 @@ class CaseStageHistory(db.Model):
     )
 
 
+class WorkflowAuditLog(db.Model):
+
+    __tablename__ = "workflow_audit_log"
+
+    __table_args__ = (
+        db.CheckConstraint(
+            """
+            (
+                workflow_id IS NOT NULL
+                AND workflow_version_id IS NULL
+            )
+            OR
+            (
+                workflow_id IS NULL
+                AND workflow_version_id IS NOT NULL
+            )
+            """,
+            name="ck_workflow_audit_target",
+        ),
+    )
+
+    log_id = db.Column(
+        db.Integer,
+        primary_key=True,
+        autoincrement=True,
+    )
+
+    workflow_id = db.Column(
+        db.Integer,
+        db.ForeignKey("workflows.workflow_id"),
+        nullable=True,
+    )
+
+    workflow_version_id = db.Column(
+        db.Integer,
+        db.ForeignKey(
+            "workflow_versions.workflow_version_id"
+        ),
+        nullable=True,
+    )
+
+    user_id = db.Column(
+        db.Integer,
+        db.ForeignKey("user.user_id"),
+        nullable=False,
+    )
+
+    action = db.Column(
+        db.String(120),
+        nullable=False,
+    )
+
+    created_at = db.Column(
+        db.DateTime,
+        nullable=False,
+        default=lambda: datetime.now(
+            timezone.utc
+        ).replace(tzinfo=None),
+    )
+
+
 
     
     

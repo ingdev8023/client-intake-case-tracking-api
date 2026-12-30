@@ -1261,5 +1261,121 @@ def delete_case(case_id, user_id):
         return {"error": "Database error"}, 500  
     return "", 204
 
+
+def get_allowed_transitions(case_id, user_id):
+
+    if not _is_valid_transition_id(case_id):
+        return {"error": "case_not_found"}, 404
+
+    actor = db.session.get(User, user_id)
+
+    latest_history = (
+        select(CaseStageHistory.history_id)
+        .where(CaseStageHistory.case_id == Case.case_id)
+        .order_by(CaseStageHistory.history_id.desc())
+        .limit(1)
+        .correlate(Case)
+        .scalar_subquery()
+    )
+
+    row = db.session.execute(
+        select(
+            Case.case_id,
+            Case.workflow_version_id,
+            Case.current_stage_id,
+            Case.case_stage,
+            Case.is_deleted,
+            WorkflowVersion.status.label("version_status"),
+            WorkflowStage.stage_key.label("source_key"),
+            latest_history.label("latest_history_id"),
+            Case.assigned_users.any(
+                User.user_id == user_id
+            ).label("is_assigned"),
+        )
+        .select_from(Case)
+        .outerjoin(
+            WorkflowVersion,
+            WorkflowVersion.workflow_version_id
+            == Case.workflow_version_id,
+        )
+        .outerjoin(
+            WorkflowStage,
+            and_(
+                WorkflowStage.workflow_version_id
+                == Case.workflow_version_id,
+                WorkflowStage.stage_id
+                == Case.current_stage_id,
+            ),
+        )
+        .where(Case.case_id == case_id)
+    ).one_or_none()
+
+    if row is None or row.is_deleted:
+
+        return {"error": "case_not_found"}, 404
+
+    if actor.user_role != USER_ROLES["ADMIN"]:
+
+        if (
+            actor.user_role != USER_ROLES["STAFF"]
+            or not row.is_assigned
+        ):
+
+            return {"error": "case_transition_forbidden"}, 403
+
+    if (
+        row.workflow_version_id is None
+        or row.current_stage_id is None
+    ):
+
+        return {"error": "case_workflow_not_assigned"}, 409
+
+    if row.version_status not in ("published", "retired"):
+
+        return {"error": "workflow_version_not_executable"}, 409
+
+    if (
+        row.source_key is None
+        or row.source_key != row.case_stage
+    ):
+
+        return {"error": "case_stage_inconsistent"}, 409
+
+    destinations = db.session.scalars(
+        select(WorkflowStage)
+        .join(
+            WorkflowTransition,
+            and_(
+                WorkflowTransition.to_stage_id
+                == WorkflowStage.stage_id,
+                WorkflowTransition.workflow_version_id
+                == WorkflowStage.workflow_version_id,
+            ),
+        )
+        .where(
+            WorkflowTransition.workflow_version_id
+            == row.workflow_version_id,
+            WorkflowTransition.from_stage_id
+            == row.current_stage_id,
+        )
+        .order_by(WorkflowStage.stage_id)
+    ).all()
+
+    return {
+        "case_id": case_id,
+        "workflow_version_id": row.workflow_version_id,
+        "current_stage_id": row.current_stage_id,
+        "latest_history_id": row.latest_history_id,
+        "allowed_next_stages": [
+            {
+                "stage_id": stage.stage_id,
+                "stage_key": stage.stage_key,
+                "stage_name": stage.stage_name,
+                "is_terminal": stage.is_terminal,
+            }
+            for stage in destinations
+        ],
+    }, 200
+
   
     

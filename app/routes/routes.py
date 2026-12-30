@@ -33,6 +33,30 @@ from app.services.notifications import (
     mark_notification_read,
 )
 
+from app.config.constants import USER_ROLES
+
+from app.services.workflow_configuration import (
+    create_workflow,
+    create_workflow_version,
+)
+
+from app.services.workflow_configuration import (
+    replace_workflow_graph,
+    change_workflow_lifecycle,
+)
+
+from app.services.workflow_lifecycle import (
+    publish_workflow_version,
+    retire_workflow_version,
+)
+
+from app.services.workflow_configuration import (
+    get_workflow_catalog,
+    get_workflow_graph,
+)
+
+from app.services.cases import get_allowed_transitions
+
 routes_blueprint = Blueprint("routes", __name__)
 
 def active_jwt_required(route_handler):
@@ -56,6 +80,34 @@ def active_jwt_required(route_handler):
         return route_handler(*args, **kwargs)
 
     return wrapper
+
+
+def workflow_admin_required(route_handler):
+
+    @wraps(route_handler)
+    def wrapper(*args, **kwargs):
+
+        user_id = int(get_jwt_identity())
+
+        user = db.session.get(
+            User,
+            user_id,
+        )
+
+        if (
+            user is None
+            or not user.is_active
+            or user.user_role != USER_ROLES["ADMIN"]
+        ):
+
+            return {
+                "error": "workflow_configuration_forbidden"
+            }, 403
+
+        return route_handler(*args, **kwargs)
+
+    return wrapper
+
 
 @routes_blueprint.route("/health")
 def health():
@@ -477,5 +529,130 @@ def read_notification(notification_id):
 
     return mark_notification_read(
         notification_id,
+        int(get_jwt_identity()),
+    )
+
+
+
+@routes_blueprint.route(
+    "/workflows",
+    methods=["POST"],
+)
+@active_jwt_required
+@workflow_admin_required
+def create_workflow_route():
+
+    payload = request.get_json(silent=True)
+
+    return create_workflow(
+        payload,
+        user_id=int(get_jwt_identity()),
+    )
+
+
+@routes_blueprint.route(
+    "/workflows/<int:workflow_id>/versions",
+    methods=["POST"],
+)
+@active_jwt_required
+@workflow_admin_required
+def create_workflow_version_route(workflow_id):
+
+    payload = request.get_json(silent=True)
+
+    return create_workflow_version(
+        workflow_id,
+        payload,
+        user_id=int(get_jwt_identity()),
+    )
+
+
+@routes_blueprint.route(
+    "/workflow-versions/<int:version_id>/graph",
+    methods=["PUT"],
+)
+@active_jwt_required
+@workflow_admin_required
+def replace_workflow_graph_route(version_id):
+
+    payload = request.get_json(silent=True)
+
+    return replace_workflow_graph(
+        version_id,
+        payload,
+        user_id=int(get_jwt_identity()),
+    )
+
+
+@routes_blueprint.route(
+    "/workflow-versions/<int:version_id>/publish",
+    methods=["POST"],
+)
+@active_jwt_required
+@workflow_admin_required
+def publish_workflow_version_route(version_id):
+
+    payload = request.get_json(silent=True)
+
+    return change_workflow_lifecycle(
+        version_id,
+        payload,
+        publish_workflow_version,
+        user_id=int(get_jwt_identity()),
+    )
+
+
+@routes_blueprint.route(
+    "/workflow-versions/<int:version_id>/retire",
+    methods=["POST"],
+)
+@active_jwt_required
+@workflow_admin_required
+def retire_workflow_version_route(version_id):
+
+    payload = request.get_json(silent=True)
+
+    return change_workflow_lifecycle(
+        version_id,
+        payload,
+        retire_workflow_version,
+        user_id=int(get_jwt_identity()),
+    )
+
+
+@routes_blueprint.route(
+    "/workflows",
+    methods=["GET"],
+)
+@active_jwt_required
+def get_workflow_catalog_route():
+
+    return get_workflow_catalog(
+        int(get_jwt_identity())
+    )
+
+
+@routes_blueprint.route(
+    "/workflow-versions/<int:version_id>/graph",
+    methods=["GET"],
+)
+@active_jwt_required
+def get_workflow_graph_route(version_id):
+
+    return get_workflow_graph(
+        version_id,
+        int(get_jwt_identity()),
+    )
+
+
+@routes_blueprint.route(
+    "/cases/<int:case_id>/allowed-transitions",
+    methods=["GET"],
+)
+@active_jwt_required
+def get_allowed_transitions_route(case_id):
+
+    return get_allowed_transitions(
+        case_id,
         int(get_jwt_identity()),
     )
