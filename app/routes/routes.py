@@ -57,6 +57,10 @@ from app.services.workflow_configuration import (
 
 from app.services.cases import get_allowed_transitions
 
+from app.services.operational_reports import (
+    get_operational_snapshot, get_rework_report, get_operational_performance,
+)
+
 routes_blueprint = Blueprint("routes", __name__)
 
 def active_jwt_required(route_handler):
@@ -655,4 +659,44 @@ def get_allowed_transitions_route(case_id):
     return get_allowed_transitions(
         case_id,
         int(get_jwt_identity()),
+    )
+
+@routes_blueprint.route(
+    "/reports/workflow-versions/<int:version_id>/snapshot",
+    methods=["GET"],
+)
+@active_jwt_required
+@workflow_admin_required
+def get_operational_snapshot_route(version_id):
+
+    return get_operational_snapshot(version_id)
+
+
+@routes_blueprint.route(
+    "/reports/workflow-versions/<int:version_id>/performance",
+    methods=["GET"],
+)
+@active_jwt_required
+@workflow_admin_required
+def get_operational_performance_route(version_id):
+
+    return get_operational_performance(
+        version_id,
+        request.args.get("start"),
+        request.args.get("end"),
+    )
+
+@routes_blueprint.route(
+    "/reports/workflow-versions/<int:version_id>/rework",
+    methods=["GET"],
+)
+@active_jwt_required
+@workflow_admin_required
+def get_rework_report_route(version_id):
+
+    return get_rework_report(
+        version_id,
+        request.args.get("start"),
+        request.args.get("end"),
+        request.args.getlist("transition_id"),
     )
