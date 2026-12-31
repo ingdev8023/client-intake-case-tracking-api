@@ -701,6 +701,7 @@ def get_workflow_graph(version_id, user_id):
         "stages": list(stages.values()),
         "transitions": [
             {
+                "transition_id": t.transition_id,
                 "from_stage_id": t.from_stage_id,
                 "to_stage_id": t.to_stage_id,
                 "from_stage_key": stages[
